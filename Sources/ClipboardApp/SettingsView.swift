@@ -190,7 +190,7 @@ struct SettingsView: View {
                             : "辅助功能权限：未授权（未授权时仅复制到剪贴板）"
                     )
                     .font(.system(size: 11))
-                    .foregroundStyle(isAccessibilityTrusted ? .secondary : .orange)
+                    .foregroundStyle(isAccessibilityTrusted ? Color.secondary : Color.orange)
                     Spacer()
                     if !isAccessibilityTrusted {
                         Button("前往授权…") {
