@@ -50,6 +50,10 @@ public final class ClipboardStore: ObservableObject {
         settings.autoPasteToFocusedInput
     }
 
+    public var isAutoPasteWithoutInputCheckEnabled: Bool {
+        settings.autoPasteWithoutInputCheck
+    }
+
     public var maxHistoryCount: Int {
         settings.maxHistoryCount
     }
@@ -292,6 +296,13 @@ public final class ClipboardStore: ObservableObject {
         settings.autoPasteToFocusedInput = enabled
         persist()
         diagnostics.record(.info, module: "app", event: enabled ? "auto_paste_enabled" : "auto_paste_disabled")
+    }
+
+    public func setAutoPasteWithoutInputCheck(_ enabled: Bool) {
+        guard settings.autoPasteWithoutInputCheck != enabled else { return }
+        settings.autoPasteWithoutInputCheck = enabled
+        persist()
+        diagnostics.record(.info, module: "app", event: enabled ? "auto_paste_skip_input_check_enabled" : "auto_paste_skip_input_check_disabled")
     }
 
     public func setMaxHistoryCount(_ count: Int) {

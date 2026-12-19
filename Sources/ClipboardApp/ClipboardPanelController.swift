@@ -27,12 +27,31 @@ final class PanelViewModel: ObservableObject {
     @Published var feedbackMessage: String?
     @Published var isPinned: Bool = false
     @Published var revealedItemID: UUID?
+    @Published var isAccessibilityTrusted: Bool = DirectPasteService.isAccessibilityTrusted
+    @Published var isAccessibilityBannerDismissed: Bool
 
     let store: ClipboardStore
     private var feedbackWorkItem: DispatchWorkItem?
+    private static let accessibilityBannerDismissedKey = "clipboard.accessibilityBannerDismissed"
 
     init(store: ClipboardStore) {
         self.store = store
+        self.isAccessibilityBannerDismissed = UserDefaults.standard.bool(forKey: Self.accessibilityBannerDismissedKey)
+    }
+
+    func refreshAccessibilityTrust() {
+        let trusted = DirectPasteService.isAccessibilityTrusted
+        isAccessibilityTrusted = trusted
+        // 一旦获得授权，清除先前的“不再提示”标记，确保未来重签名/更新导致权限失效时能再次提醒。
+        if trusted && isAccessibilityBannerDismissed {
+            isAccessibilityBannerDismissed = false
+            UserDefaults.standard.removeObject(forKey: Self.accessibilityBannerDismissedKey)
+        }
+    }
+
+    func dismissAccessibilityBanner() {
+        isAccessibilityBannerDismissed = true
+        UserDefaults.standard.set(true, forKey: Self.accessibilityBannerDismissedKey)
     }
 
     func togglePinned() {
@@ -274,6 +293,7 @@ final class ClipboardPanelController {
         pendingPasteTask = nil
 
         let panel = ensurePanel()
+        viewModel.refreshAccessibilityTrust()
         viewModel.resetForShow(tab: tab)
         if !hasPositionedOnce {
             positionPanelIfNeeded(panel)
@@ -322,13 +342,14 @@ final class ClipboardPanelController {
             return
         }
 
+        viewModel.refreshAccessibilityTrust()
         let targetApp = activeTargetApplication()
         let canAutoPaste = store.isAutoPasteEnabled
-            && DirectPasteService.isAccessibilityTrusted
+            && viewModel.isAccessibilityTrusted
             && targetApp != nil
 
         guard canAutoPaste, let targetApp else {
-            if store.isAutoPasteEnabled && !DirectPasteService.isAccessibilityTrusted {
+            if store.isAutoPasteEnabled && !viewModel.isAccessibilityTrusted {
                 ClipboardDiagnostics.shared.record(.debug, module: "app", event: "auto_paste_skipped_no_permission")
             }
             if viewModel.isPinned {
@@ -357,9 +378,29 @@ final class ClipboardPanelController {
     }
 
     private func pasteIntoTargetWhilePinned(_ targetApp: NSRunningApplication) {
-        // 钉住模式下先静默探测焦点：若明确不在输入框内，仅复制而不切走面板焦点。
+        if store.isAutoPasteWithoutInputCheckEnabled {
+            schedulePasteIntoTarget(targetApp, stayPinned: true)
+            return
+        }
+        // 钉住模式下先静默探测焦点：若明确不在输入框内，不切走面板焦点。
         if let preflight = DirectPasteService.focusedElementSnapshot(for: targetApp),
            !preflight.isEditableTextInput {
+            if DirectPasteService.enableAccessibilityTreeIfNeeded(for: targetApp) {
+                pendingPasteTask?.cancel()
+                pendingPasteTask = Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    try? await Task.sleep(for: .milliseconds(45))
+                    if Task.isCancelled { return }
+                    guard !targetApp.isTerminated,
+                          DirectPasteService.isFocusedElementEditableInput(in: targetApp) else {
+                        self.viewModel.showFeedback("已复制到剪贴板")
+                        ClipboardDiagnostics.shared.record(.debug, module: "app", event: "auto_paste_skipped_not_input")
+                        return
+                    }
+                    self.schedulePasteIntoTarget(targetApp, stayPinned: true)
+                }
+                return
+            }
             viewModel.showFeedback("已复制到剪贴板")
             ClipboardDiagnostics.shared.record(.debug, module: "app", event: "auto_paste_skipped_not_input")
             return
@@ -370,11 +411,32 @@ final class ClipboardPanelController {
     private func schedulePasteIntoTarget(_ targetApp: NSRunningApplication, stayPinned: Bool) {
         pendingPasteTask?.cancel()
         let targetPID = targetApp.processIdentifier
+        let skipInputCheck = store.isAutoPasteWithoutInputCheckEnabled
+        let didPreActivateAX = !skipInputCheck && DirectPasteService.enableAccessibilityTreeIfNeeded(for: targetApp)
         NSApp.yieldActivation(to: targetApp)
         targetApp.activate()
 
         pendingPasteTask = Task { @MainActor [weak self] in
             guard let self else { return }
+
+            @MainActor
+            func showCopyFallbackIfPinned() {
+                if !Task.isCancelled && stayPinned {
+                    self.viewModel.showFeedback("已复制到剪贴板")
+                }
+            }
+
+            @MainActor
+            func performCommandV(feedback: String) {
+                if DirectPasteService.postCommandV() {
+                    ClipboardDiagnostics.shared.record(.info, module: "app", event: "auto_paste_triggered")
+                    if stayPinned {
+                        self.viewModel.showFeedback(feedback)
+                    }
+                } else {
+                    showCopyFallbackIfPinned()
+                }
+            }
 
             // 等待目标应用回到前台（最长约 300ms），避免 ⌘V 发送过早丢失。
             for _ in 0..<15 {
@@ -389,28 +451,46 @@ final class ClipboardPanelController {
             try? await Task.sleep(for: .milliseconds(30))
             if Task.isCancelled { return }
 
-            guard !targetApp.isTerminated,
-                  NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID,
-                  stayPinned || !self.isVisible else {
-                if !Task.isCancelled && stayPinned {
-                    self.viewModel.showFeedback("已复制到剪贴板")
-                }
+            @MainActor
+            func canContinuePaste() -> Bool {
+                !targetApp.isTerminated
+                    && NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID
+                    && (stayPinned || !self.isVisible)
+            }
+
+            guard canContinuePaste() else {
+                showCopyFallbackIfPinned()
                 return
             }
 
-            if DirectPasteService.isFocusedElementEditableInput(in: targetApp),
-               DirectPasteService.postCommandV() {
-                ClipboardDiagnostics.shared.record(.info, module: "app", event: "auto_paste_triggered")
-                if stayPinned {
-                    self.viewModel.showFeedback("已粘贴到输入框")
-                }
+            if skipInputCheck {
+                performCommandV(feedback: "已粘贴到当前应用")
                 return
             }
 
+            var snapshot = DirectPasteService.focusedElementSnapshot(for: targetApp)
+            if snapshot?.isEditableTextInput != true {
+                if didPreActivateAX || DirectPasteService.enableAccessibilityTreeIfNeeded(for: targetApp) {
+                    try? await Task.sleep(for: .milliseconds(45))
+                    if Task.isCancelled { return }
+                    guard canContinuePaste() else {
+                        showCopyFallbackIfPinned()
+                        return
+                    }
+                    snapshot = DirectPasteService.focusedElementSnapshot(for: targetApp)
+                }
+            }
+
+            if snapshot?.isEditableTextInput == true {
+                performCommandV(feedback: "已粘贴到输入框")
+                return
+            }
+
+            ClipboardLog.app.debug(
+                "auto_paste_skipped_not_input bundle=\(targetApp.bundleIdentifier ?? "nil", privacy: .public) role=\(snapshot?.role ?? "nil", privacy: .public) subrole=\(snapshot?.subrole ?? "nil", privacy: .public) editable=\(String(describing: snapshot?.isEditable), privacy: .public) valSet=\(snapshot?.isValueSettable ?? false, privacy: .public) selSet=\(snapshot?.isSelectedTextSettable ?? false, privacy: .public) insPoint=\(snapshot?.hasInsertionPoint ?? false, privacy: .public) ancEditable=\(snapshot?.ancestorIsEditable ?? false, privacy: .public)"
+            )
             ClipboardDiagnostics.shared.record(.debug, module: "app", event: "auto_paste_skipped_not_input")
-            if stayPinned {
-                self.viewModel.showFeedback("已复制到剪贴板")
-            }
+            showCopyFallbackIfPinned()
         }
     }
 

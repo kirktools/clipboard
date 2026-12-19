@@ -482,37 +482,53 @@ struct ClipboardCoreTests {
         #expect(FocusedElementSnapshot(role: "AXGroup", isEditable: true).isEditableTextInput)
         #expect(FocusedElementSnapshot(role: "AXStaticText", ancestorIsEditable: true).isEditableTextInput)
         #expect(FocusedElementSnapshot(role: "AXTextArea", hasInsertionPoint: true).isEditableTextInput)
+        #expect(FocusedElementSnapshot(role: "AXGroup", ancestorIsEditable: true).isEditableTextInput)
+        #expect(FocusedElementSnapshot(role: "AXWebArea", ancestorIsEditable: true).isEditableTextInput)
 
         // 2. 非输入框、只读文本、禁用输入框与普通网页区域应返回 false
         #expect(!FocusedElementSnapshot(role: "AXTextField", isEnabled: false, isValueSettable: true).isEditableTextInput)
         #expect(!FocusedElementSnapshot(role: "AXTextArea", isEditable: false, isValueSettable: true).isEditableTextInput)
         #expect(!FocusedElementSnapshot(role: "AXTextArea", isValueSettable: false, hasInsertionPoint: false).isEditableTextInput)
+        #expect(!FocusedElementSnapshot(role: "AXTextArea", isValueSettable: false, hasInsertionPoint: false, ancestorIsEditable: true).isEditableTextInput)
         #expect(!FocusedElementSnapshot(role: "AXWebArea", isEditable: false).isEditableTextInput)
+        #expect(!FocusedElementSnapshot(role: "AXWebArea").isEditableTextInput)
         #expect(!FocusedElementSnapshot(role: "AXStaticText", ancestorIsEditable: false).isEditableTextInput)
         #expect(!FocusedElementSnapshot(role: "AXStaticText", isEditable: false, ancestorIsEditable: true).isEditableTextInput)
+        #expect(!FocusedElementSnapshot(role: "AXButton", ancestorIsEditable: true).isEditableTextInput)
+        #expect(!FocusedElementSnapshot(role: "AXLink", ancestorIsEditable: true).isEditableTextInput)
         #expect(!FocusedElementSnapshot(role: "AXOutline").isEditableTextInput)
 
-        // 3. 终端应用识别：终端主视图视为可输入，但普通按钮控件不误判
+        // 3. 终端与自绘聊天应用识别：主视图/缺失焦点视为可输入，但普通按钮与只读控件不误判
         #expect(FocusedElementSnapshot(role: "AXTextArea", applicationBundleIdentifier: "com.apple.Terminal").isEditableTextInput)
         #expect(FocusedElementSnapshot(role: "AXGroup", applicationBundleIdentifier: "com.mitchellh.ghostty").isEditableTextInput)
         #expect(!FocusedElementSnapshot(role: "AXButton", applicationBundleIdentifier: "com.apple.Terminal").isEditableTextInput)
+        #expect(FocusedElementSnapshot(role: nil, applicationBundleIdentifier: "com.tencent.xinWeChat").isEditableTextInput)
+        #expect(FocusedElementSnapshot(role: "AXWindow", applicationBundleIdentifier: "com.tencent.xinWeChat").isEditableTextInput)
+        #expect(FocusedElementSnapshot(role: "AXGroup", applicationBundleIdentifier: "com.tencent.xinWeChat").isEditableTextInput)
+        #expect(!FocusedElementSnapshot(role: "AXButton", applicationBundleIdentifier: "com.tencent.xinWeChat").isEditableTextInput)
+        #expect(!FocusedElementSnapshot(role: "AXWindow", isEditable: false, applicationBundleIdentifier: "com.tencent.xinWeChat").isEditableTextInput)
 
-        // 4. 旧版配置缺失 autoPasteToFocusedInput 字段时默认开启，修改后跨重启持久化
+        // 4. 旧版配置缺失 autoPasteToFocusedInput / autoPasteWithoutInputCheck 字段时使用默认值，修改后跨重启持久化
         let legacyJSON = Data("""
         {"maxHistoryCount":50,"isRecordingPaused":false,"isPrivacyModeEnabled":false,"hideMenuBarIcon":false}
         """.utf8)
         let decodedLegacy = try JSONDecoder().decode(ClipboardSettings.self, from: legacyJSON)
         #expect(decodedLegacy.autoPasteToFocusedInput == true)
+        #expect(decodedLegacy.autoPasteWithoutInputCheck == false)
 
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = ClipboardStore(storage: ClipboardStorage(baseDirectory: dir))
         #expect(store.isAutoPasteEnabled == true)
+        #expect(store.isAutoPasteWithoutInputCheckEnabled == false)
         store.setAutoPasteEnabled(false)
+        store.setAutoPasteWithoutInputCheck(true)
         #expect(store.isAutoPasteEnabled == false)
+        #expect(store.isAutoPasteWithoutInputCheckEnabled == true)
 
         let reloaded = ClipboardStore(storage: ClipboardStorage(baseDirectory: dir))
         #expect(reloaded.isAutoPasteEnabled == false)
+        #expect(reloaded.isAutoPasteWithoutInputCheckEnabled == true)
     }
 
     @Test("密码判断优化：识别 12+ 位自动生成密码，同时排除 npm 包名、路径与常见标识符误判")

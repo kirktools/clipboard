@@ -183,10 +183,24 @@ struct SettingsView: View {
                     )
                 )
 
+                Toggle(
+                    "跳过输入框检测，始终向当前应用粘贴",
+                    isOn: Binding(
+                        get: { store.isAutoPasteWithoutInputCheckEnabled },
+                        set: { store.setAutoPasteWithoutInputCheck($0) }
+                    )
+                )
+                .disabled(!store.isAutoPasteEnabled)
+                Text("默认自动识别输入框并兼容终端、微信等自绘应用；若仍有客户端无法识别，可开启此项直接发送 ⌘V。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+
                 HStack(spacing: 8) {
                     Text(
                         isAccessibilityTrusted
-                            ? "辅助功能权限：已授权（检测到输入框时直接粘贴，否则仅复制到剪贴板）"
+                            ? (store.isAutoPasteWithoutInputCheckEnabled
+                                ? "辅助功能权限：已授权（已开启跳过检测，双击或回车直接向当前应用发送 ⌘V）"
+                                : "辅助功能权限：已授权（检测到输入框时直接粘贴，否则仅复制到剪贴板）")
                             : "辅助功能权限：未授权（未授权时仅复制到剪贴板）"
                     )
                     .font(.system(size: 11))

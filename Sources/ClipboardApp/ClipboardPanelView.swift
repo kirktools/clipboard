@@ -55,6 +55,9 @@ struct ClipboardPanelView: View {
                 }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            viewModel.refreshAccessibilityTrust()
+        }
     }
 
     // MARK: - Window Drag & Pin Bar
@@ -257,6 +260,39 @@ struct ClipboardPanelView: View {
                     store.setPrivacyModeEnabled(false)
                 }
                 .controlSize(.small)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(Color.orange.opacity(0.08))
+            Divider()
+        }
+
+        if store.isAutoPasteEnabled && !viewModel.isAccessibilityTrusted && !viewModel.isAccessibilityBannerDismissed {
+            HStack(spacing: 8) {
+                Image(systemName: "hand.raised.circle.fill")
+                    .foregroundStyle(.orange)
+                Text("需要「辅助功能」权限，才能检测光标输入框并自动 ⌘V 粘贴（未授权时仅复制）。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button("前往授权") {
+                    viewModel.isAccessibilityTrusted = DirectPasteService.requestAccessibilityPermission()
+                    if !viewModel.isAccessibilityTrusted {
+                        DirectPasteService.openAccessibilitySettings()
+                    }
+                }
+                .controlSize(.small)
+                Button {
+                    viewModel.dismissAccessibilityBanner()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, height: 18)
+                }
+                .buttonStyle(.plain)
+                .help("关闭提示（可在设置中随时授权）")
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 7)

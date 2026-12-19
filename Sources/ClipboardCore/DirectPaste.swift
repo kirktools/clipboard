@@ -30,6 +30,11 @@ public struct FocusedElementSnapshot: Equatable, Sendable {
         "org.tabby",
     ]
 
+    /// 采用 GPU / 自研框架自绘界面、默认不向 macOS 暴露内部输入框 AX 树的应用。
+    public static let knownCustomRenderedInputBundleIdentifiers: Set<String> = [
+        "com.tencent.xinWeChat",
+    ]
+
     public let role: String?
     public let subrole: String?
     public let isEditable: Bool?
@@ -67,6 +72,32 @@ public struct FocusedElementSnapshot: Equatable, Sendable {
         return knownTerminalBundleIdentifiers.contains(bundleID)
     }
 
+    public static func isKnownCustomRenderedInputBundleIdentifier(_ bundleID: String?) -> Bool {
+        guard let bundleID else { return false }
+        return knownCustomRenderedInputBundleIdentifiers.contains(bundleID)
+    }
+
+    public static func supportsContainerFallbackPaste(for bundleID: String?) -> Bool {
+        isKnownTerminalBundleIdentifier(bundleID) || isKnownCustomRenderedInputBundleIdentifier(bundleID)
+    }
+
+    public static let ancestorFallbackRoles: Set<String> = [
+        kAXStaticTextRole,
+        kAXGroupRole,
+        "AXWebArea",
+    ]
+
+    public static let containerFallbackRoles: Set<String> = [
+        kAXGroupRole,
+        kAXScrollAreaRole,
+        kAXWindowRole,
+    ]
+
+    public static func isStandardTextInputRole(role: String?, subrole: String?) -> Bool {
+        (role.map { textInputRoles.contains($0) } ?? false)
+            || (subrole.map { textInputSubroles.contains($0) } ?? false)
+    }
+
     /// 判断当前焦点是否处于可接受文本/内容粘贴的输入框中。
     public var isEditableTextInput: Bool {
         if isEnabled == false {
@@ -79,15 +110,14 @@ public struct FocusedElementSnapshot: Equatable, Sendable {
             return false
         }
 
-        let isTerminal = Self.isKnownTerminalBundleIdentifier(applicationBundleIdentifier)
-        let isStandardTextRole = (role.map { Self.textInputRoles.contains($0) } ?? false)
-            || (subrole.map { Self.textInputSubroles.contains($0) } ?? false)
+        let isFallbackApp = Self.supportsContainerFallbackPaste(for: applicationBundleIdentifier)
+        let isStandardTextRole = Self.isStandardTextInputRole(role: role, subrole: subrole)
 
         if isStandardTextRole {
             if isValueSettable || isSelectedTextSettable || hasInsertionPoint {
                 return true
             }
-            if isTerminal {
+            if isFallbackApp {
                 return true
             }
             return false
@@ -97,7 +127,7 @@ public struct FocusedElementSnapshot: Equatable, Sendable {
             return true
         }
 
-        if (role == "AXStaticText" || role == "AXGroup") && ancestorIsEditable {
+        if let role, Self.ancestorFallbackRoles.contains(role), ancestorIsEditable {
             return true
         }
 
@@ -105,9 +135,9 @@ public struct FocusedElementSnapshot: Equatable, Sendable {
             return true
         }
 
-        // 部分 GPU 渲染终端仅暴露 AXGroup / AXScrollArea / AXWindow，不提供标准文本属性。
-        if isTerminal {
-            if role == nil || role == "AXGroup" || role == "AXScrollArea" || role == "AXWindow" {
+        // 部分 GPU 渲染终端及自绘客户端（如微信 4.x）仅暴露 AXGroup / AXScrollArea / AXWindow，不提供标准文本属性。
+        if isFallbackApp {
+            if role == nil || role.map({ Self.containerFallbackRoles.contains($0) }) == true {
                 return true
             }
         }
@@ -119,7 +149,24 @@ public struct FocusedElementSnapshot: Equatable, Sendable {
 /// 负责检测目标应用焦点是否位于输入框内，并在已授权辅助功能时模拟 ⌘V 直接粘贴。
 public enum DirectPasteService {
     private static let editableAttribute = "AXEditable"
+    private static let editableAncestorAttribute = "AXEditableAncestor"
+    private static let manualAccessibilityAttribute = "AXManualAccessibility"
+    private static let enhancedUserInterfaceAttribute = "AXEnhancedUserInterface"
     private static let messagingTimeoutSeconds: Float = 0.2
+    private static let containerRolesRequiringActivation: Set<String> = [
+        kAXWindowRole,
+        kAXApplicationRole,
+        kAXGroupRole,
+        kAXScrollAreaRole,
+        "AXWebArea",
+    ]
+    private struct ActivatedProcessKey: Hashable {
+        let pid: pid_t
+        let launchTimestamp: TimeInterval?
+    }
+
+    private static let activatedProcessesLock = NSLock()
+    private static var activatedProcesses: Set<ActivatedProcessKey> = []
 
     public static var isAccessibilityTrusted: Bool {
         AXIsProcessTrusted()
@@ -136,6 +183,65 @@ public enum DirectPasteService {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    /// 对 Electron / Chromium / Qt 等默认惰性构建无障碍树的应用按需激活 AX 树。
+    /// 仅在首次对目标进程发起激活且至少一个属性设置成功时返回 true，避免重复触发与额外等待。
+    @discardableResult
+    public static func enableAccessibilityTreeIfNeeded(for application: NSRunningApplication) -> Bool {
+        guard isAccessibilityTrusted, !application.isTerminated else {
+            return false
+        }
+
+        if FocusedElementSnapshot.supportsContainerFallbackPaste(for: application.bundleIdentifier) {
+            return false
+        }
+
+        let pid = application.processIdentifier
+        let processKey = ActivatedProcessKey(
+            pid: pid,
+            launchTimestamp: application.launchDate?.timeIntervalSinceReferenceDate
+        )
+        activatedProcessesLock.lock()
+        let alreadyActivated = activatedProcesses.contains(processKey)
+        activatedProcessesLock.unlock()
+        if alreadyActivated {
+            return false
+        }
+
+        let systemWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWide, messagingTimeoutSeconds)
+
+        let appElement = AXUIElementCreateApplication(pid)
+        if let focused = copyElementAttribute(appElement, attribute: kAXFocusedUIElementAttribute) {
+            let role = copyStringAttribute(focused, attribute: kAXRoleAttribute)
+            if let role, !containerRolesRequiringActivation.contains(role) {
+                return false
+            }
+        }
+
+        let manualAlreadyOn = copyBoolAttribute(appElement, attribute: manualAccessibilityAttribute) == true
+        let enhancedAlreadyOn = copyBoolAttribute(appElement, attribute: enhancedUserInterfaceAttribute) == true
+
+        var activated = false
+        if !manualAlreadyOn,
+           AXUIElementSetAttributeValue(appElement, manualAccessibilityAttribute as CFString, kCFBooleanTrue) == .success {
+            activated = true
+        }
+        if !enhancedAlreadyOn,
+           AXUIElementSetAttributeValue(appElement, enhancedUserInterfaceAttribute as CFString, kCFBooleanTrue) == .success {
+            activated = true
+        }
+
+        if activated || manualAlreadyOn || enhancedAlreadyOn {
+            activatedProcessesLock.lock()
+            if activatedProcesses.count > 128 {
+                activatedProcesses.removeAll(keepingCapacity: true)
+            }
+            activatedProcesses.insert(processKey)
+            activatedProcessesLock.unlock()
+        }
+        return activated
     }
 
     public static func focusedElementSnapshot(for application: NSRunningApplication) -> FocusedElementSnapshot? {
@@ -161,7 +267,7 @@ public enum DirectPasteService {
         }
 
         guard let element = focused else {
-            if FocusedElementSnapshot.isKnownTerminalBundleIdentifier(application.bundleIdentifier) {
+            if FocusedElementSnapshot.supportsContainerFallbackPaste(for: application.bundleIdentifier) {
                 return FocusedElementSnapshot(applicationBundleIdentifier: application.bundleIdentifier)
             }
             return nil
@@ -176,11 +282,34 @@ public enum DirectPasteService {
         let hasInsertionPoint = hasAttribute(element, attribute: kAXInsertionPointLineNumberAttribute)
 
         var ancestorIsEditable = false
-        if isEditable == nil && (role == "AXStaticText" || role == "AXGroup") {
+        if let editableAncestor = copyElementAttribute(element, attribute: editableAncestorAttribute),
+           copyBoolAttribute(editableAncestor, attribute: editableAttribute) != false,
+           copyBoolAttribute(editableAncestor, attribute: kAXEnabledAttribute) != false {
+            ancestorIsEditable = true
+        }
+
+        if isEditable == nil,
+           !ancestorIsEditable,
+           let role,
+           FocusedElementSnapshot.ancestorFallbackRoles.contains(role) {
             var parent = copyElementAttribute(element, attribute: kAXParentAttribute)
-            for _ in 0..<2 {
+            for _ in 0..<4 {
                 guard let currentParent = parent else { break }
-                if copyBoolAttribute(currentParent, attribute: editableAttribute) == true {
+                let parentEditable = copyBoolAttribute(currentParent, attribute: editableAttribute)
+                let parentEnabled = copyBoolAttribute(currentParent, attribute: kAXEnabledAttribute)
+                if parentEditable == false || parentEnabled == false {
+                    break
+                }
+                if parentEditable == true {
+                    ancestorIsEditable = true
+                    break
+                }
+                let parentRole = copyStringAttribute(currentParent, attribute: kAXRoleAttribute)
+                let parentSubrole = copyStringAttribute(currentParent, attribute: kAXSubroleAttribute)
+                if FocusedElementSnapshot.isStandardTextInputRole(role: parentRole, subrole: parentSubrole),
+                   (isAttributeSettable(currentParent, attribute: kAXValueAttribute)
+                    || isAttributeSettable(currentParent, attribute: kAXSelectedTextAttribute)
+                    || hasAttribute(currentParent, attribute: kAXInsertionPointLineNumberAttribute)) {
                     ancestorIsEditable = true
                     break
                 }
