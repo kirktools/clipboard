@@ -22,7 +22,7 @@ final class PanelViewModel: ObservableObject {
     @Published var renamingItem: ClipboardItem?
     @Published var renameDraft: String = ""
     @Published var focusSearchTrigger: Int = 0
-    @Published var scrollRequest = ScrollRequest(token: 0, target: .top, animated: false)
+    @Published private(set) var scrollRequest = ScrollRequest(token: 0, target: .top, animated: false)
     @Published var feedbackMessage: String?
     @Published var isPinned: Bool = false
     @Published var revealedItemID: UUID?
@@ -88,7 +88,7 @@ final class PanelViewModel: ObservableObject {
 
     func selectItem(_ id: UUID) {
         guard selectedItemID != id else { return }
-        setSelectedItemID(id, scrollTarget: .item(id), animated: true)
+        setSelectedItemID(id, scrollTarget: nil)
     }
 
     func resetForShow(tab: ClipboardTab) {
