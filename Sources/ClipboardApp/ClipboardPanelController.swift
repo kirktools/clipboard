@@ -253,9 +253,12 @@ final class ClipboardPanelController {
         }
     }
 
-    func hide(deactivateApp: Bool) {
-        pendingPasteTask?.cancel()
-        pendingPasteTask = nil
+    func hide(deactivateApp: Bool, cancelPendingPaste: Bool = true) {
+        let wasVisible = isVisible
+        if cancelPendingPaste && wasVisible {
+            pendingPasteTask?.cancel()
+            pendingPasteTask = nil
+        }
         removeKeyMonitor()
         removeOutsideClickMonitor()
         viewModel.cancelRename()
@@ -320,11 +323,11 @@ final class ClipboardPanelController {
     private func schedulePasteIntoTarget(_ targetApp: NSRunningApplication, stayPinned: Bool) {
         pendingPasteTask?.cancel()
         let targetPID = targetApp.processIdentifier
+        NSApp.yieldActivation(to: targetApp)
         targetApp.activate()
 
         pendingPasteTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.pendingPasteTask = nil }
 
             // 等待目标应用回到前台（最长约 300ms），避免 ⌘V 发送过早丢失。
             for _ in 0..<15 {
@@ -342,6 +345,9 @@ final class ClipboardPanelController {
             guard !targetApp.isTerminated,
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID,
                   stayPinned || !self.isVisible else {
+                if !Task.isCancelled && stayPinned {
+                    self.viewModel.showFeedback("已复制到剪贴板")
+                }
                 return
             }
 

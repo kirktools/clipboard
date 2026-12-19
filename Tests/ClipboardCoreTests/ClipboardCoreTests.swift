@@ -489,6 +489,7 @@ struct ClipboardCoreTests {
         #expect(!FocusedElementSnapshot(role: "AXTextArea", isValueSettable: false, hasInsertionPoint: false).isEditableTextInput)
         #expect(!FocusedElementSnapshot(role: "AXWebArea", isEditable: false).isEditableTextInput)
         #expect(!FocusedElementSnapshot(role: "AXStaticText", ancestorIsEditable: false).isEditableTextInput)
+        #expect(!FocusedElementSnapshot(role: "AXStaticText", isEditable: false, ancestorIsEditable: true).isEditableTextInput)
         #expect(!FocusedElementSnapshot(role: "AXOutline").isEditableTextInput)
 
         // 3. 终端应用识别：终端主视图视为可输入，但普通按钮控件不误判

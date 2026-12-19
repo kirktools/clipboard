@@ -119,6 +119,7 @@ public struct FocusedElementSnapshot: Equatable, Sendable {
 /// 负责检测目标应用焦点是否位于输入框内，并在已授权辅助功能时模拟 ⌘V 直接粘贴。
 public enum DirectPasteService {
     private static let editableAttribute = "AXEditable"
+    private static let messagingTimeoutSeconds: Float = 0.2
 
     public static var isAccessibilityTrusted: Bool {
         AXIsProcessTrusted()
@@ -142,12 +143,15 @@ public enum DirectPasteService {
             return nil
         }
 
+        // 对 system-wide AXUIElement 设置进程级默认超时，覆盖后续所有 AXUIElement 查询，避免目标应用卡死拖垮主线程。
+        let systemWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWide, messagingTimeoutSeconds)
+
         let pid = application.processIdentifier
         let appElement = AXUIElementCreateApplication(pid)
 
         var focused = copyElementAttribute(appElement, attribute: kAXFocusedUIElementAttribute)
         if focused == nil {
-            let systemWide = AXUIElementCreateSystemWide()
             if let candidate = copyElementAttribute(systemWide, attribute: kAXFocusedUIElementAttribute) {
                 var candidatePID: pid_t = 0
                 if AXUIElementGetPid(candidate, &candidatePID) == .success, candidatePID == pid {
@@ -172,7 +176,7 @@ public enum DirectPasteService {
         let hasInsertionPoint = hasAttribute(element, attribute: kAXInsertionPointLineNumberAttribute)
 
         var ancestorIsEditable = false
-        if isEditable != true && (role == "AXStaticText" || role == "AXGroup") {
+        if isEditable == nil && (role == "AXStaticText" || role == "AXGroup") {
             var parent = copyElementAttribute(element, attribute: kAXParentAttribute)
             for _ in 0..<2 {
                 guard let currentParent = parent else { break }
@@ -205,7 +209,7 @@ public enum DirectPasteService {
     @discardableResult
     public static func postCommandV() -> Bool {
         guard isAccessibilityTrusted,
-              let source = CGEventSource(stateID: .hidSystemState) else {
+              let source = CGEventSource(stateID: .privateState) else {
             return false
         }
 

@@ -92,11 +92,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillHide(_ notification: Notification) {
-        panelController.hide(deactivateApp: false)
+        if panelController.isVisible {
+            panelController.hide(deactivateApp: false)
+        }
     }
 
     func applicationDidResignActive(_ notification: Notification) {
-        if !isClearingAlertOpen && !panelController.isPinned {
+        if panelController.isVisible && !isClearingAlertOpen && !panelController.isPinned {
             panelController.hide(deactivateApp: false)
         }
     }
