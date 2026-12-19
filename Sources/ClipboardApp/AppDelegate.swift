@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var monitor = PasteboardMonitor(pasteboard: .general, store: store)
     private lazy var panelController = ClipboardPanelController(
         store: store,
+        targetApplicationProvider: { [weak self] in self?.previousApplication },
         onOpenSettings: { [weak self] in self?.openSettings() },
         onConfirmClearHistory: { [weak self] in self?.confirmClearHistory() }
     )
@@ -24,11 +25,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var statusItem: NSStatusItem?
     private var cancellables = Set<AnyCancellable>()
+    private var previousApplication: NSRunningApplication?
+    private var workspaceActivationObserver: NSObjectProtocol?
     private var suppressNextActivatePanel = false
     private var isClearingAlertOpen = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         lastUpdateOutcome = UpdateOutcome.takeLatest()
+        observeWorkspaceActivation()
         setupMainMenu()
         setupStatusItem()
         observeStoreChanges()
@@ -54,6 +58,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let observer = workspaceActivationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            workspaceActivationObserver = nil
+        }
         monitor.stop()
     }
 
@@ -112,8 +120,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Panel & Settings Navigation
 
     func showPanel(tab: ClipboardTab) {
+        recordCurrentFrontmostApplicationIfExternal()
         store.refreshAccessState()
         panelController.show(tab: tab)
+    }
+
+    private func observeWorkspaceActivation() {
+        recordCurrentFrontmostApplicationIfExternal()
+        workspaceActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
+                return
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if app.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                    self.previousApplication = app
+                }
+            }
+        }
+    }
+
+    private func recordCurrentFrontmostApplicationIfExternal() {
+        if let frontmost = NSWorkspace.shared.frontmostApplication,
+           frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            previousApplication = frontmost
+        }
     }
 
     func openSettings() {

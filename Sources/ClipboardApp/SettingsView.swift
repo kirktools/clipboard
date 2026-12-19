@@ -52,7 +52,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             )
         )
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 500, height: 610),
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 660),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
@@ -77,6 +77,7 @@ struct SettingsView: View {
     @StateObject private var diagnosticsModel = DiagnosticSettingsModel()
     @State private var launchAtLogin: Bool = SMAppService.mainApp.status == .enabled
     @State private var loginItemError: String?
+    @State private var isAccessibilityTrusted: Bool = DirectPasteService.isAccessibilityTrusted
 
     private let presets = [20, 50, 100, 200]
 
@@ -170,6 +171,37 @@ struct SettingsView: View {
 
             Section("通用与快捷键") {
                 Toggle(
+                    "光标在输入框内时自动粘贴（双击或回车）",
+                    isOn: Binding(
+                        get: { store.isAutoPasteEnabled },
+                        set: { enabled in
+                            store.setAutoPasteEnabled(enabled)
+                            if enabled && !DirectPasteService.isAccessibilityTrusted {
+                                isAccessibilityTrusted = DirectPasteService.requestAccessibilityPermission()
+                            }
+                        }
+                    )
+                )
+
+                HStack(spacing: 8) {
+                    Text(
+                        isAccessibilityTrusted
+                            ? "辅助功能权限：已授权（检测到输入框时直接粘贴，否则仅复制到剪贴板）"
+                            : "辅助功能权限：未授权（未授权时仅复制到剪贴板）"
+                    )
+                    .font(.system(size: 11))
+                    .foregroundStyle(isAccessibilityTrusted ? .secondary : .orange)
+                    Spacer()
+                    if !isAccessibilityTrusted {
+                        Button("前往授权…") {
+                            isAccessibilityTrusted = DirectPasteService.requestAccessibilityPermission()
+                            DirectPasteService.openAccessibilitySettings()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+
+                Toggle(
                     "隐藏顶部菜单栏图标",
                     isOn: Binding(
                         get: { store.isMenuBarIconHidden },
@@ -217,10 +249,14 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 500, height: 610)
+        .frame(width: 500, height: 660)
         .onAppear {
             store.refreshAccessState()
             launchAtLogin = SMAppService.mainApp.status == .enabled
+            isAccessibilityTrusted = DirectPasteService.isAccessibilityTrusted
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            isAccessibilityTrusted = DirectPasteService.isAccessibilityTrusted
         }
     }
 

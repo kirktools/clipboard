@@ -36,17 +36,20 @@ public struct ClipboardSettings: Codable, Equatable, Sendable {
     public var isRecordingPaused: Bool
     public var isPrivacyModeEnabled: Bool
     public var hideMenuBarIcon: Bool
+    public var autoPasteToFocusedInput: Bool
 
     public init(
         maxHistoryCount: Int = ClipboardSettings.defaultMaxHistoryCount,
         isRecordingPaused: Bool = false,
         isPrivacyModeEnabled: Bool = false,
-        hideMenuBarIcon: Bool = false
+        hideMenuBarIcon: Bool = false,
+        autoPasteToFocusedInput: Bool = true
     ) {
         self.maxHistoryCount = Self.clampedMaxHistoryCount(maxHistoryCount)
         self.isRecordingPaused = isRecordingPaused
         self.isPrivacyModeEnabled = isPrivacyModeEnabled
         self.hideMenuBarIcon = hideMenuBarIcon
+        self.autoPasteToFocusedInput = autoPasteToFocusedInput
     }
 
     public init(from decoder: Decoder) throws {
@@ -57,6 +60,7 @@ public struct ClipboardSettings: Codable, Equatable, Sendable {
         self.isRecordingPaused = try container.decodeIfPresent(Bool.self, forKey: .isRecordingPaused) ?? false
         self.isPrivacyModeEnabled = try container.decodeIfPresent(Bool.self, forKey: .isPrivacyModeEnabled) ?? false
         self.hideMenuBarIcon = try container.decodeIfPresent(Bool.self, forKey: .hideMenuBarIcon) ?? false
+        self.autoPasteToFocusedInput = try container.decodeIfPresent(Bool.self, forKey: .autoPasteToFocusedInput) ?? true
     }
 
     public static func clampedMaxHistoryCount(_ value: Int) -> Int {
