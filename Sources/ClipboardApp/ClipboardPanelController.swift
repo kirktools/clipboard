@@ -1,5 +1,6 @@
 import AppKit
 import ClipboardCore
+import ClipboardDiagnostics
 import Combine
 import SwiftUI
 
@@ -215,6 +216,7 @@ private final class KeyablePanel: NSPanel {
 final class ClipboardPanelController {
     private let store: ClipboardStore
     private let viewModel: PanelViewModel
+    private let targetApplicationProvider: () -> NSRunningApplication?
     private let onOpenSettings: () -> Void
     private let onConfirmClearHistory: () -> Void
 
@@ -224,6 +226,7 @@ final class ClipboardPanelController {
     private var lastShownAt: Date?
     private var hasPositionedOnce = false
     private var pinCancellable: AnyCancellable?
+    private var pendingPasteTask: Task<Void, Never>?
 
     private static let frameAutosaveName = NSWindow.FrameAutosaveName("ClipboardHistoryPanelFrame")
 
@@ -242,11 +245,13 @@ final class ClipboardPanelController {
 
     init(
         store: ClipboardStore,
+        targetApplicationProvider: @escaping () -> NSRunningApplication? = { nil },
         onOpenSettings: @escaping () -> Void,
         onConfirmClearHistory: @escaping () -> Void
     ) {
         self.store = store
         self.viewModel = PanelViewModel(store: store)
+        self.targetApplicationProvider = targetApplicationProvider
         self.onOpenSettings = onOpenSettings
         self.onConfirmClearHistory = onConfirmClearHistory
         self.pinCancellable = viewModel.$isPinned
@@ -265,6 +270,9 @@ final class ClipboardPanelController {
     }
 
     func show(tab: ClipboardTab) {
+        pendingPasteTask?.cancel()
+        pendingPasteTask = nil
+
         let panel = ensurePanel()
         viewModel.resetForShow(tab: tab)
         if !hasPositionedOnce {
@@ -292,7 +300,12 @@ final class ClipboardPanelController {
         }
     }
 
-    func hide(deactivateApp: Bool) {
+    func hide(deactivateApp: Bool, cancelPendingPaste: Bool = true) {
+        let wasVisible = isVisible
+        if cancelPendingPaste && wasVisible {
+            pendingPasteTask?.cancel()
+            pendingPasteTask = nil
+        }
         removeKeyMonitor()
         removeOutsideClickMonitor()
         viewModel.cancelRename()
@@ -304,14 +317,100 @@ final class ClipboardPanelController {
     }
 
     func copyAndClose(_ item: ClipboardItem) {
-        if store.copyToPasteboard(item) {
+        guard store.copyToPasteboard(item) else {
+            viewModel.showFeedback("复制失败")
+            return
+        }
+
+        let targetApp = activeTargetApplication()
+        let canAutoPaste = store.isAutoPasteEnabled
+            && DirectPasteService.isAccessibilityTrusted
+            && targetApp != nil
+
+        guard canAutoPaste, let targetApp else {
+            if store.isAutoPasteEnabled && !DirectPasteService.isAccessibilityTrusted {
+                ClipboardDiagnostics.shared.record(.debug, module: "app", event: "auto_paste_skipped_no_permission")
+            }
             if viewModel.isPinned {
                 viewModel.showFeedback("已复制到剪贴板")
             } else {
                 hide(deactivateApp: true)
             }
+            return
+        }
+
+        if viewModel.isPinned {
+            pasteIntoTargetWhilePinned(targetApp)
         } else {
-            viewModel.showFeedback("复制失败")
+            hide(deactivateApp: true)
+            schedulePasteIntoTarget(targetApp, stayPinned: false)
+        }
+    }
+
+    private func activeTargetApplication() -> NSRunningApplication? {
+        guard let app = targetApplicationProvider(),
+              !app.isTerminated,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+            return nil
+        }
+        return app
+    }
+
+    private func pasteIntoTargetWhilePinned(_ targetApp: NSRunningApplication) {
+        // 钉住模式下先静默探测焦点：若明确不在输入框内，仅复制而不切走面板焦点。
+        if let preflight = DirectPasteService.focusedElementSnapshot(for: targetApp),
+           !preflight.isEditableTextInput {
+            viewModel.showFeedback("已复制到剪贴板")
+            ClipboardDiagnostics.shared.record(.debug, module: "app", event: "auto_paste_skipped_not_input")
+            return
+        }
+        schedulePasteIntoTarget(targetApp, stayPinned: true)
+    }
+
+    private func schedulePasteIntoTarget(_ targetApp: NSRunningApplication, stayPinned: Bool) {
+        pendingPasteTask?.cancel()
+        let targetPID = targetApp.processIdentifier
+        NSApp.yieldActivation(to: targetApp)
+        targetApp.activate()
+
+        pendingPasteTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+
+            // 等待目标应用回到前台（最长约 300ms），避免 ⌘V 发送过早丢失。
+            for _ in 0..<15 {
+                if Task.isCancelled { return }
+                if NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID {
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+
+            if Task.isCancelled { return }
+            try? await Task.sleep(for: .milliseconds(30))
+            if Task.isCancelled { return }
+
+            guard !targetApp.isTerminated,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID,
+                  stayPinned || !self.isVisible else {
+                if !Task.isCancelled && stayPinned {
+                    self.viewModel.showFeedback("已复制到剪贴板")
+                }
+                return
+            }
+
+            if DirectPasteService.isFocusedElementEditableInput(in: targetApp),
+               DirectPasteService.postCommandV() {
+                ClipboardDiagnostics.shared.record(.info, module: "app", event: "auto_paste_triggered")
+                if stayPinned {
+                    self.viewModel.showFeedback("已粘贴到输入框")
+                }
+                return
+            }
+
+            ClipboardDiagnostics.shared.record(.debug, module: "app", event: "auto_paste_skipped_not_input")
+            if stayPinned {
+                self.viewModel.showFeedback("已复制到剪贴板")
+            }
         }
     }
 

@@ -46,6 +46,10 @@ public final class ClipboardStore: ObservableObject {
         settings.hideMenuBarIcon
     }
 
+    public var isAutoPasteEnabled: Bool {
+        settings.autoPasteToFocusedInput
+    }
+
     public var maxHistoryCount: Int {
         settings.maxHistoryCount
     }
@@ -281,6 +285,13 @@ public final class ClipboardStore: ObservableObject {
         settings.hideMenuBarIcon = hidden
         persist()
         diagnostics.record(.info, module: "app", event: hidden ? "menubar_icon_hidden" : "menubar_icon_shown")
+    }
+
+    public func setAutoPasteEnabled(_ enabled: Bool) {
+        guard settings.autoPasteToFocusedInput != enabled else { return }
+        settings.autoPasteToFocusedInput = enabled
+        persist()
+        diagnostics.record(.info, module: "app", event: enabled ? "auto_paste_enabled" : "auto_paste_disabled")
     }
 
     public func setMaxHistoryCount(_ count: Int) {

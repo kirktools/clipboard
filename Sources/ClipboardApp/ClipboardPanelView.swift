@@ -435,7 +435,11 @@ struct ClipboardPanelView: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Color.accentColor)
             } else {
-                Text("↑↓ 选择 · ↩ 复制 · ⌘D 收藏 · ⌘P 钉住 · Esc 关闭")
+                Text(
+                    store.isAutoPasteEnabled
+                        ? "↑↓ 选择 · ↩/双击 粘贴或复制 · ⌘D 收藏 · ⌘P 钉住 · Esc 关闭"
+                        : "↑↓ 选择 · ↩ 复制 · ⌘D 收藏 · ⌘P 钉住 · Esc 关闭"
+                )
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
