@@ -2,6 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+source ./scripts/xcode-env.sh
+
 configuration="${1:-debug}"
 case "$configuration" in
   debug|release) ;;

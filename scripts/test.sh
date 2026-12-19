@@ -2,7 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-developer_dir="$(xcode-select -p)"
+source ./scripts/xcode-env.sh
+developer_dir="${active_developer_dir:-}"
 testing_frameworks="$developer_dir/Library/Developer/Frameworks"
 testing_macros="$developer_dir/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib"
 
