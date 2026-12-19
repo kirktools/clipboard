@@ -402,7 +402,16 @@ public enum SensitivePreview {
         return maskMiddle(singleLine, keepPrefix: keepHead, keepSuffix: 4)
     }
 
-    /// 返回主展示文本（已根据自动敏感推断与隐私模式做掐头去尾脱敏）。
+    /// 当前条目在列表中是否处于遮罩状态。
+    public static func isMasked(
+        _ item: ClipboardItem,
+        privacyMode: Bool,
+        isRevealed: Bool
+    ) -> Bool {
+        !isRevealed && (privacyMode || looksSensitive(item) || item.isManuallyMasked)
+    }
+
+    /// 返回主展示文本（已根据自动敏感推断、手动遮罩与隐私模式做掐头去尾脱敏）。
     public static func maskedPrimaryText(
         for item: ClipboardItem,
         privacyMode: Bool,
@@ -415,7 +424,7 @@ public enum SensitivePreview {
             return customTitle
         }
         let sensitive = looksSensitive(item)
-        guard privacyMode || sensitive else {
+        guard privacyMode || sensitive || item.isManuallyMasked else {
             return item.primaryDisplayText
         }
 
@@ -452,16 +461,28 @@ public enum SensitivePreview {
             return item.secondaryDisplayText
         }
         let sensitive = looksSensitive(item)
-        guard privacyMode || sensitive else {
+        guard privacyMode || sensitive || item.isManuallyMasked else {
             return item.secondaryDisplayText
         }
         if item.kind == .image {
-            return "隐私模式已遮罩 · 按 ⌘E 临时查看"
+            return privacyMode
+                ? "隐私模式已遮罩 · 按 ⌘E 临时查看"
+                : "已手动遮罩 · 按 ⌘E 查看完整内容"
         }
-        return sensitive ? "已自动隐藏中间字符 · 按 ⌘E 查看完整内容" : "隐私模式已缩略 · 按 ⌘E 查看完整内容"
+        if sensitive {
+            return "已自动隐藏中间字符 · 按 ⌘E 查看完整内容"
+        }
+        if item.isManuallyMasked {
+            return "已手动隐藏中间字符 · 按 ⌘E 查看完整内容"
+        }
+        return "隐私模式已缩略 · 按 ⌘E 查看完整内容"
     }
 
-    public static func shouldMaskImage(privacyMode: Bool, isRevealed: Bool) -> Bool {
-        privacyMode && !isRevealed
+    public static func shouldMaskImage(
+        privacyMode: Bool,
+        isRevealed: Bool,
+        isManuallyMasked: Bool = false
+    ) -> Bool {
+        (privacyMode || isManuallyMasked) && !isRevealed
     }
 }

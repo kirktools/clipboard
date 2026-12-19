@@ -297,6 +297,8 @@ struct ClipboardPanelView: View {
 
     // MARK: - List
 
+    private static let listTopAnchorID = "clipboard-list-top-anchor"
+
     private var itemList: some View {
         let items = viewModel.filteredItems
         return Group {
@@ -306,6 +308,12 @@ struct ClipboardPanelView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 4) {
+                            Color.clear
+                                .frame(height: 4)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                                .id(Self.listTopAnchorID)
+
                             ForEach(items) { item in
                                 ClipboardItemRow(
                                     item: item,
@@ -317,7 +325,7 @@ struct ClipboardPanelView: View {
                                     isRevealed: viewModel.isRevealed(item),
                                     thumbnail: store.image(for: item),
                                     onSelect: {
-                                        viewModel.selectedItemID = item.id
+                                        viewModel.selectItem(item.id)
                                     },
                                     onCopy: {
                                         onCopyItem(item)
@@ -346,22 +354,36 @@ struct ClipboardPanelView: View {
                             }
                         }
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
+                        .padding(.bottom, 8)
                     }
-                    .onChange(of: viewModel.selectedItemID) { _, newID in
-                        if viewModel.revealedItemID != newID {
-                            viewModel.revealedItemID = nil
-                        }
-                        if let newID {
-                            withAnimation(.easeOut(duration: 0.12)) {
-                                proxy.scrollTo(newID, anchor: .center)
-                            }
-                        }
+                    .onChange(of: viewModel.scrollRequest) { _, request in
+                        performScroll(request, using: proxy)
                     }
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func performScroll(_ request: PanelViewModel.ScrollRequest, using proxy: ScrollViewProxy) {
+        switch request.target {
+        case .top:
+            hoveredItemID = nil
+            proxy.scrollTo(Self.listTopAnchorID, anchor: .top)
+            // 面板从隐藏重新显示或刚清空搜索时，LazyVStack 可能在下一帧才完成布局，补滚一次确保回到顶部。
+            DispatchQueue.main.async {
+                guard viewModel.scrollRequest.token == request.token else { return }
+                proxy.scrollTo(Self.listTopAnchorID, anchor: .top)
+            }
+        case .item(let itemID):
+            if request.animated {
+                withAnimation(.easeOut(duration: 0.12)) {
+                    proxy.scrollTo(itemID, anchor: .center)
+                }
+            } else {
+                proxy.scrollTo(itemID, anchor: .center)
+            }
+        }
     }
 
     private var emptyState: some View {
@@ -483,7 +505,17 @@ private struct ClipboardItemRow: View {
     }
 
     private var isMasked: Bool {
-        !isRevealed && (privacyMode || isSensitive)
+        SensitivePreview.isMasked(item, privacyMode: privacyMode, isRevealed: isRevealed)
+    }
+
+    private var maskToggleHelpText: String {
+        if isMasked {
+            return (privacyMode || isSensitive) ? "临时查看原文 (⌘E)" : "显示完整内容 (⌘E)"
+        }
+        if isRevealed {
+            return "重新遮罩 (⌘E)"
+        }
+        return item.kind == .image ? "遮罩预览 (⌘E)" : "隐藏中间字符 (⌘E)"
     }
 
     var body: some View {
@@ -513,6 +545,14 @@ private struct ClipboardItemRow: View {
                             .background(isSelected ? Color.white.opacity(0.22) : Color.orange.opacity(0.16))
                             .foregroundStyle(isSelected ? .white : .orange)
                             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    } else if item.isManuallyMasked && !isRevealed {
+                        Text("已隐藏")
+                            .font(.system(size: 10, weight: .medium))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(isSelected ? Color.white.opacity(0.22) : Color.secondary.opacity(0.16))
+                            .foregroundStyle(isSelected ? .white : .secondary)
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                     }
 
                     if let secondary = SensitivePreview.maskedSecondaryText(for: item, privacyMode: privacyMode, isRevealed: isRevealed) {
@@ -532,14 +572,14 @@ private struct ClipboardItemRow: View {
 
             if isSelected || isHovered || isFavorited || isSensitive {
                 HStack(spacing: 6) {
-                    if (privacyMode || isSensitive) && (isSelected || isHovered || isRevealed) {
+                    if isSelected || isHovered || isRevealed {
                         Button(action: onToggleReveal) {
-                            Image(systemName: isRevealed ? "eye.slash" : "eye")
+                            Image(systemName: isMasked ? "eye" : "eye.slash")
                                 .font(.system(size: 12))
                                 .foregroundStyle(isSelected ? Color.white.opacity(0.85) : Color.secondary)
                         }
                         .buttonStyle(.plain)
-                        .help(isRevealed ? "重新遮罩 (⌘E)" : "临时查看原文 (⌘E)")
+                        .help(maskToggleHelpText)
                     }
 
                     Button(action: onToggleFavorite) {
@@ -597,7 +637,11 @@ private struct ClipboardItemRow: View {
     private var leadingVisual: some View {
         switch item.kind {
         case .image:
-            if SensitivePreview.shouldMaskImage(privacyMode: privacyMode, isRevealed: isRevealed) {
+            if SensitivePreview.shouldMaskImage(
+                privacyMode: privacyMode,
+                isRevealed: isRevealed,
+                isManuallyMasked: item.isManuallyMasked
+            ) {
                 iconBadge(systemName: "eye.slash", tint: .orange)
             } else if let thumbnail {
                 Image(nsImage: thumbnail)
