@@ -481,6 +481,14 @@ struct ClipboardCoreTests {
             "7fG9kL2mP4qR8sT1",
             "x9K2mP7qR4wZ",
             "c4H9pL-w7Mx2R-q8Vn5K",
+            "bavfep-3kyjxo-gyvMot",
+            "hupxev-7rybmo-cyvKyt",
+            "xehqut-5fybga-cuvMod",
+            "9kL2mP4,qR8sT1vX",
+            "uA6o7uR,PTMXn0hS",
+            "whsec_8f9a2b3c4d5e6f7a8b9c0d1e2f3a4b5c",
+            "SEC_8F9A2B3C4D5E6F7A8B9C0D1E2F3A4B5C",
+            "8F3K-9X2M-4P7Q-6W1Z-3N5B",
             "Q7#vL2!nM9&pR4*xT6@wY1",
             "d41d8cd98f00b204e9800998ecf8427e",
             "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A",
@@ -515,10 +523,13 @@ struct ClipboardCoreTests {
             "Chrome/131.0.6778.204",
             "swift-6.0.3-RELEASE-ubuntu24.04",
             "utf-8;q=0.9,iso-8859-1;q=0.8",
+            "text/html,application/xhtml+xml;q=0.9",
             "00000000000000000000000000000000",
+            "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "HelloWorld2026!",
             "ghcr.io/kirktools/clipboard:v0.1.8",
             "2001:0db8:85a3:0000:0000:8a2e:0370:7334",
+            String(repeating: "aB3$cD5^", count: 70),
         ]
         for normal in shouldIgnore {
             #expect(!SensitivePreview.looksSensitive(text: normal), "不应误判为密码/密钥：\(normal)")

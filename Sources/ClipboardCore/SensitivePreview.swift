@@ -54,14 +54,12 @@ public enum SensitivePreview {
         try! NSRegularExpression(pattern: #"^v?\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?$"#),
         // 产品/版本号路径（如 Chrome/131.0.6778.204）
         try! NSRegularExpression(pattern: #"^[A-Za-z][A-Za-z0-9._-]*/v?\d+(?:\.\d+){1,3}(?:-[A-Za-z0-9.-]+)?$"#),
-        // 全小写+常规分隔符标识（kebab-case、snake_case、分支名、镜像标签、sha256:xxx 等）
-        try! NSRegularExpression(pattern: #"^[a-z0-9]+(?:[-_./:][a-z0-9]+)+$"#),
-        // 全大写+常规分隔符常量名（SCREAMING_SNAKE_CASE 等）
-        try! NSRegularExpression(pattern: #"^[A-Z0-9]+(?:[-_.:][A-Z0-9]+)+$"#),
+        // 常见哈希摘要（如 sha256:e3b0c442...）
+        try! NSRegularExpression(pattern: #"^(?:md5|sha1|sha256|sha384|sha512):[0-9a-f]{32,}$"#, options: [.caseInsensitive]),
         // 域名 / 反向 DNS Bundle ID（如 com.apple.systempreferences.security）
         try! NSRegularExpression(pattern: #"^[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*(?:\.[A-Za-z0-9_-]+)+$"#),
-        // HTTP / MIME 参数列表（如 utf-8;q=0.9,iso-8859-1;q=0.8）
-        try! NSRegularExpression(pattern: #"^[A-Za-z0-9./_+*-]+(?:;[A-Za-z0-9_-]+=[A-Za-z0-9._-]+|,[A-Za-z0-9./_+*-]+)+$"#),
+        // HTTP / MIME 参数列表（要求至少包含一个 ;key=value 参数段，如 utf-8;q=0.9,iso-8859-1;q=0.8）
+        try! NSRegularExpression(pattern: #"^(?=.*;[A-Za-z0-9_-]+=)[A-Za-z0-9./_+*-]+(?:;[A-Za-z0-9_-]+=[A-Za-z0-9._-]+|,[A-Za-z0-9./_+*-]+)+$"#),
         // Windows 盘符路径
         try! NSRegularExpression(pattern: #"^[A-Za-z]:\\"#),
     ]
@@ -118,7 +116,9 @@ public enum SensitivePreview {
     /// 同时排除 scoped npm 包名、路径、域名、代码标识符等常见非敏感技术文本。
     private static func looksLikeHighEntropySecretToken(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 12,
+        let length = trimmed.utf8.count
+        guard length >= 12,
+              length <= 512,
               !trimmed.contains(where: \.isWhitespace),
               trimmed.allSatisfy({ ch in
                   guard let ascii = ch.asciiValue else { return false }
@@ -127,7 +127,17 @@ public enum SensitivePreview {
             return false
         }
 
-        if looksLikeNonSecretToken(trimmed) {
+        var cachedWordCoverage: Double?
+        func wordCoverage() -> Double {
+            if let cached = cachedWordCoverage {
+                return cached
+            }
+            let value = wordLikeCoverage(trimmed)
+            cachedWordCoverage = value
+            return value
+        }
+
+        if looksLikeNonSecretToken(trimmed, wordCoverage: wordCoverage) {
             return false
         }
 
@@ -136,64 +146,77 @@ public enum SensitivePreview {
             return shannonEntropy(trimmed) >= 3.0
         }
 
-        let classes = trimmed.map(asciiCharClass)
-        let hasLower = classes.contains(.lower)
-        let hasUpper = classes.contains(.upper)
-        let hasDigit = classes.contains(.digit)
-        let hasSymbol = classes.contains(.symbol)
+        var hasLower = false
+        var hasUpper = false
+        var hasDigit = false
+        var hasSymbol = false
+        for ch in trimmed {
+            switch asciiCharClass(ch) {
+            case .lower: hasLower = true
+            case .upper: hasUpper = true
+            case .digit: hasDigit = true
+            case .symbol: hasSymbol = true
+            }
+        }
         let classCount = [hasLower, hasUpper, hasDigit, hasSymbol].filter { $0 }.count
-        let entropy = shannonEntropy(trimmed)
-        let normalizedEntropy = entropy / log2(Double(trimmed.count))
-        let transitionRate = classTransitionRatio(classes)
-        let wordCoverage = wordLikeCoverage(trimmed)
 
-        // Apple Keychain / 密码管理器常见的分段随机强密码（如 c4H9pL-w7Mx2R-q8Vn5K）
+        // Apple Keychain / Safari 自动生成的分段随机强密码（含 CVC 可拼读风格如 bavfep-3kyjxo-gyvMot）
         if matches(appleStrongPasswordRegex, in: trimmed) {
             let alnumClassCount = [hasLower, hasUpper, hasDigit].filter { $0 }.count
-            let body = trimmed.replacingOccurrences(of: "-", with: "")
-            if alnumClassCount >= 3, shannonEntropy(body) >= 3.3, wordCoverage < 0.35 {
-                return true
+            if alnumClassCount >= 3 {
+                let body = trimmed.replacingOccurrences(of: "-", with: "")
+                if shannonEntropy(body) >= 3.3 {
+                    return true
+                }
             }
         }
 
         // 明显由可读英文单词 / 驼峰标识组成的文本不是随机密码
-        if wordCoverage >= 0.40 {
+        let coverage = wordCoverage()
+        if coverage >= 0.40 {
             return false
         }
 
         // 12–23 位：典型自动生成密码区间（需高字符集多样性 + 长度归一化熵 + 字符类别交错切换）
-        if trimmed.count < 24 {
+        if length < 24 {
             guard classCount >= 3 else { return false }
+            if classCount == 3 && !hasDigit {
+                // 3 类字符时必须包含数字，避免纯驼峰单词加单个标点被误判
+                return false
+            }
+            guard coverage < 0.35 else { return false }
+            let entropy = shannonEntropy(trimmed)
+            let normalizedEntropy = entropy / log2(Double(length))
+            let transitionRate = classTransitionRatio(trimmed)
             if classCount == 4 {
                 return entropy >= 3.15
                     && normalizedEntropy >= 0.84
                     && transitionRate >= 0.38
-                    && wordCoverage < 0.35
             } else {
-                // 3 类字符时必须包含数字，避免纯驼峰单词加单个标点被误判
-                guard hasDigit else { return false }
                 return entropy >= 3.25
                     && normalizedEntropy >= 0.86
                     && transitionRate >= 0.38
-                    && wordCoverage < 0.35
             }
         }
 
         // 24 位及以上：长随机令牌 / Base64 / 自定义 API Secret
         if classCount >= 3 {
-            return entropy >= 3.6 && wordCoverage < 0.40
+            return shannonEntropy(trimmed) >= 3.6
         }
         if classCount == 2 {
             // 仅「字母 + 符号」而无数字且无大小写混合的串大概率是路径、包名或短语，而非密钥
             if hasSymbol && !hasDigit {
                 return false
             }
-            return entropy >= 3.7 && transitionRate >= 0.25 && wordCoverage < 0.30
+            guard coverage < 0.30 else { return false }
+            let entropy = shannonEntropy(trimmed)
+            guard entropy >= 3.7 else { return false }
+            return classTransitionRatio(trimmed) >= 0.25
         }
         return false
     }
 
-    private static func looksLikeNonSecretToken(_ token: String) -> Bool {
+    private static func looksLikeNonSecretToken(_ token: String, wordCoverage: () -> Double) -> Bool {
         if token.hasPrefix("/")
             || token.hasPrefix("~/")
             || token.hasPrefix("./")
@@ -222,7 +245,7 @@ public enum SensitivePreview {
         }
 
         // 排除含斜杠的相对路径 / 仓库路径（如 feature/issue-6-password-detection）
-        if token.contains("/"), matches(pathSafeCharsRegex, in: token), wordLikeCoverage(token) >= 0.40 {
+        if token.contains("/"), matches(pathSafeCharsRegex, in: token), wordCoverage() >= 0.40 {
             return true
         }
 
@@ -235,44 +258,41 @@ public enum SensitivePreview {
     }
 
     private static func asciiCharClass(_ ch: Character) -> ASCIICharClass {
-        guard let ascii = ch.asciiValue else { return .symbol }
-        if (0x61...0x7A).contains(ascii) { return .lower }
-        if (0x41...0x5A).contains(ascii) { return .upper }
-        if (0x30...0x39).contains(ascii) { return .digit }
+        if ch.isLowercase { return .lower }
+        if ch.isUppercase { return .upper }
+        if ch.isNumber { return .digit }
         return .symbol
     }
 
-    private static func classTransitionRatio(_ classes: [ASCIICharClass]) -> Double {
-        guard classes.count >= 2 else { return 0 }
+    private static func classTransitionRatio(_ string: String) -> Double {
+        let count = string.utf8.count
+        guard count >= 2 else { return 0 }
+        var previous: ASCIICharClass?
         var transitions = 0
-        for index in 1..<classes.count where classes[index] != classes[index - 1] {
-            transitions += 1
+        for ch in string {
+            let current = asciiCharClass(ch)
+            if let previous, current != previous {
+                transitions += 1
+            }
+            previous = current
         }
-        return Double(transitions) / Double(classes.count - 1)
+        return Double(transitions) / Double(count - 1)
     }
 
     /// 估算字符串中「可读英文词段」的覆盖率（0.0 ~ 1.0），用于区分人类可读标识符与随机密码。
     private static func wordLikeCoverage(_ string: String) -> Double {
-        guard !string.isEmpty else { return 0 }
+        let totalLength = string.utf8.count
+        guard totalLength > 0 else { return 0 }
         var covered = 0
-        let parts = string.split { ch in
-            guard let ascii = ch.asciiValue else { return true }
-            let isAlnum = (0x61...0x7A).contains(ascii)
-                || (0x41...0x5A).contains(ascii)
-                || (0x30...0x39).contains(ascii)
-            return !isAlnum
-        }
+        let parts = string.split { !$0.isLetter && !$0.isNumber }
 
         for partSub in parts {
             let part = String(partSub)
             // 由分隔符切分出的独立全大写词（如 RELEASE、INSTALL）
-            if part.count >= 4,
-               part.allSatisfy({ ch in
-                   guard let ascii = ch.asciiValue else { return false }
-                   return (0x41...0x5A).contains(ascii)
-               }),
+            if part.utf8.count >= 4,
+               part.allSatisfy({ ("A"..."Z").contains($0) }),
                isPronounceableLetters(part) {
-                covered += part.count
+                covered += part.utf8.count
                 continue
             }
 
@@ -281,11 +301,11 @@ public enum SensitivePreview {
                 guard let range = Range(match.range, in: part) else { continue }
                 let token = String(part[range])
                 if isPronounceableLetters(token) {
-                    covered += token.count
+                    covered += token.utf8.count
                 }
             }
         }
-        return Double(covered) / Double(string.count)
+        return Double(covered) / Double(totalLength)
     }
 
     private static func isPronounceableLetters(_ segment: String) -> Bool {
@@ -309,10 +329,11 @@ public enum SensitivePreview {
     }
 
     private static func shannonEntropy(_ string: String) -> Double {
-        guard !string.isEmpty else { return 0 }
+        let length = string.utf8.count
+        guard length > 0 else { return 0 }
         var counts: [Character: Int] = [:]
         for ch in string { counts[ch, default: 0] += 1 }
-        let total = Double(string.count)
+        let total = Double(length)
         return counts.values.reduce(0.0) { partial, count in
             let p = Double(count) / total
             return partial - p * log2(p)
