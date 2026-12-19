@@ -5,12 +5,24 @@ import SwiftUI
 
 @MainActor
 final class PanelViewModel: ObservableObject {
+    struct ScrollRequest: Equatable {
+        enum Target: Equatable {
+            case top
+            case item(UUID)
+        }
+
+        let token: Int
+        let target: Target
+        let animated: Bool
+    }
+
     @Published var activeTab: ClipboardTab = .history
     @Published var searchQuery: String = ""
     @Published var selectedItemID: UUID?
     @Published var renamingItem: ClipboardItem?
     @Published var renameDraft: String = ""
     @Published var focusSearchTrigger: Int = 0
+    @Published var scrollRequest = ScrollRequest(token: 0, target: .top, animated: false)
     @Published var feedbackMessage: String?
     @Published var isPinned: Bool = false
     @Published var revealedItemID: UUID?
@@ -56,6 +68,29 @@ final class PanelViewModel: ObservableObject {
         return items.first
     }
 
+    private func setSelectedItemID(
+        _ id: UUID?,
+        scrollTarget: ScrollRequest.Target? = nil,
+        animated: Bool = false
+    ) {
+        selectedItemID = id
+        if revealedItemID != id {
+            revealedItemID = nil
+        }
+        if let scrollTarget {
+            scrollRequest = ScrollRequest(
+                token: scrollRequest.token &+ 1,
+                target: scrollTarget,
+                animated: animated
+            )
+        }
+    }
+
+    func selectItem(_ id: UUID) {
+        guard selectedItemID != id else { return }
+        setSelectedItemID(id, scrollTarget: .item(id), animated: true)
+    }
+
     func resetForShow(tab: ClipboardTab) {
         activeTab = tab
         searchQuery = ""
@@ -63,7 +98,8 @@ final class PanelViewModel: ObservableObject {
         renameDraft = ""
         feedbackMessage = nil
         revealedItemID = nil
-        syncSelection()
+        // 重新打开面板时始终默认选中最新一条并回到顶部，避免停留在上次浏览的旧条目。
+        setSelectedItemID(filteredItems.first?.id, scrollTarget: .top, animated: false)
         focusSearchTrigger &+= 1
     }
 
@@ -72,7 +108,7 @@ final class PanelViewModel: ObservableObject {
         activeTab = tab
         renamingItem = nil
         revealedItemID = nil
-        syncSelection()
+        setSelectedItemID(filteredItems.first?.id, scrollTarget: .top, animated: false)
     }
 
     func syncSelection() {
@@ -80,22 +116,26 @@ final class PanelViewModel: ObservableObject {
         if let current = selectedItemID, items.contains(where: { $0.id == current }) {
             return
         }
-        selectedItemID = items.first?.id
+        setSelectedItemID(items.first?.id, scrollTarget: items.isEmpty ? nil : .top, animated: false)
     }
 
     func moveSelection(delta: Int) {
         let items = filteredItems
         guard !items.isEmpty else {
-            selectedItemID = nil
+            setSelectedItemID(nil)
             return
         }
-        guard let currentID = selectedItemID,
-              let index = items.firstIndex(where: { $0.id == currentID }) else {
-            selectedItemID = delta >= 0 ? items.first?.id : items.last?.id
+        let nextID: UUID
+        if let currentID = selectedItemID,
+           let index = items.firstIndex(where: { $0.id == currentID }) {
+            let nextIndex = min(max(index + delta, 0), items.count - 1)
+            nextID = items[nextIndex].id
+        } else if let fallback = delta >= 0 ? items.first : items.last {
+            nextID = fallback.id
+        } else {
             return
         }
-        let nextIndex = min(max(index + delta, 0), items.count - 1)
-        selectedItemID = items[nextIndex].id
+        setSelectedItemID(nextID, scrollTarget: .item(nextID), animated: true)
     }
 
     func beginRename(_ item: ClipboardItem) {
