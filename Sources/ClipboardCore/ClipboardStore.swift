@@ -243,7 +243,10 @@ public final class ClipboardStore: ObservableObject {
 
     @discardableResult
     public func toggleManuallyMasked(for item: ClipboardItem) -> Bool {
-        let next = !item.isManuallyMasked
+        let current = history.first(where: { $0.id == item.id || $0.contentHash == item.contentHash })?.isManuallyMasked
+            ?? favorites.first(where: { $0.id == item.id || $0.contentHash == item.contentHash })?.isManuallyMasked
+            ?? item.isManuallyMasked
+        let next = !current
         setManuallyMasked(next, for: item)
         return next
     }

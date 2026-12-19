@@ -523,7 +523,7 @@ private struct ClipboardItemRow: View {
                             .background(isSelected ? Color.white.opacity(0.22) : Color.orange.opacity(0.16))
                             .foregroundStyle(isSelected ? .white : .orange)
                             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    } else if item.isManuallyMasked {
+                    } else if item.isManuallyMasked && !isRevealed {
                         Text("已隐藏")
                             .font(.system(size: 10, weight: .medium))
                             .padding(.horizontal, 5)
@@ -548,9 +548,9 @@ private struct ClipboardItemRow: View {
                 }
             }
 
-            if isSelected || isHovered || isFavorited || isSensitive || item.isManuallyMasked {
+            if isSelected || isHovered || isFavorited || isSensitive {
                 HStack(spacing: 6) {
-                    if isSelected || isHovered || isRevealed || item.isManuallyMasked {
+                    if isSelected || isHovered || isRevealed {
                         Button(action: onToggleReveal) {
                             Image(systemName: isMasked ? "eye" : "eye.slash")
                                 .font(.system(size: 12))

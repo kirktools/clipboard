@@ -522,14 +522,25 @@ struct ClipboardCoreTests {
         #expect(reloadedText.isManuallyMasked == true)
         #expect(reloadedFav.isManuallyMasked == true)
 
-        // 再次切换恢复完整展示
-        #expect(reloaded.toggleManuallyMasked(for: reloadedText) == false)
+        // 再次切换恢复完整展示（使用旧值快照也能正确读取 Store 实时状态来回切换）
+        #expect(reloaded.toggleManuallyMasked(for: textItem) == false)
         let unmaskedText = try #require(reloaded.history.first { $0.id == textItem.id })
         let unmaskedFav = try #require(reloaded.favorites.first { $0.contentHash == textItem.contentHash })
         #expect(unmaskedText.isManuallyMasked == false)
         #expect(unmaskedFav.isManuallyMasked == false)
         #expect(!SensitivePreview.isMasked(unmaskedText, privacyMode: false, isRevealed: false))
         #expect(SensitivePreview.maskedPrimaryText(for: unmaskedText, privacyMode: false, isRevealed: false) == plainSecret)
+
+        // 对同一份旧快照连续调用 toggleManuallyMasked，可正常来回切换
+        #expect(reloaded.toggleManuallyMasked(for: textItem) == true)
+        #expect(reloaded.history.first { $0.id == textItem.id }?.isManuallyMasked == true)
+        #expect(reloaded.favorites.first { $0.contentHash == textItem.contentHash }?.isManuallyMasked == true)
+
+        // 清空历史后重新 ingest 已收藏且手动隐藏的内容，应继承收藏的手动遮罩状态
+        reloaded.clearHistory()
+        #expect(reloaded.history.isEmpty)
+        let reingested = try #require(reloaded.ingest(.text(plainSecret)))
+        #expect(reingested.isManuallyMasked == true)
 
         // 旧版快照（不含 isManuallyMasked 字段）向后兼容解码
         let legacyJSON = """
