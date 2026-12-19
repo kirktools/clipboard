@@ -471,4 +471,57 @@ struct ClipboardCoreTests {
         #expect(reloaded.isMenuBarIconHidden == true)
         #expect(reloaded.isPrivacyModeEnabled == true)
     }
+
+    @Test("密码判断优化：识别 12+ 位自动生成密码，同时排除 npm 包名、路径与常见标识符误判")
+    func passwordDetectionPrecisionAndRecall() {
+        let shouldDetect: [String] = [
+            "uA^6o7uRPTMXn0hS",
+            "K9$mP2#vL5@xQ8!n",
+            "p@5sW0rd!9xQ",
+            "7fG9kL2mP4qR8sT1",
+            "x9K2mP7qR4wZ",
+            "c4H9pL-w7Mx2R-q8Vn5K",
+            "Q7#vL2!nM9&pR4*xT6@wY1",
+            "d41d8cd98f00b204e9800998ecf8427e",
+            "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A",
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            "k9m2p7q4r8w3z6x1n5b2j7h4",
+        ]
+        for secret in shouldDetect {
+            #expect(SensitivePreview.looksSensitive(text: secret), "应当识别为密码/密钥：\(secret)")
+        }
+        #expect(SensitivePreview.redactSensitivePreview("uA^6o7uRPTMXn0hS") == "uA^6••••••n0hS")
+
+        let shouldIgnore: [String] = [
+            "@wonderwhy-er/desktop-commander",
+            "@types/react-dom",
+            "@anthropic-ai/claude-code",
+            "@scope/pkg-name@1.2.3",
+            "desktop-commander-configuration",
+            "ClipboardPanelController",
+            "NSApplicationDidBecomeActiveNotification",
+            "my_super_long_snake_case_variable_name",
+            "MAX_CLIPBOARD_HISTORY_RETENTION_COUNT",
+            "com.apple.systempreferences.security",
+            "org.nspasteboard.ConcealedType",
+            "Sources/ClipboardCore/SensitivePreview.swift",
+            "feature/issue-6-password-detection",
+            "user.name+dev@company-domain.com",
+            "git@github.com:kirktools/clipboard.git",
+            "550e8400-e29b-41d4-a716-446655440000",
+            "2026-12-18T19:35:58.123456Z",
+            "v1.2.3-beta.1+build.20261218",
+            "--enable-experimental-feature-flag",
+            "Chrome/131.0.6778.204",
+            "swift-6.0.3-RELEASE-ubuntu24.04",
+            "utf-8;q=0.9,iso-8859-1;q=0.8",
+            "00000000000000000000000000000000",
+            "HelloWorld2026!",
+            "ghcr.io/kirktools/clipboard:v0.1.8",
+            "2001:0db8:85a3:0000:0000:8a2e:0370:7334",
+        ]
+        for normal in shouldIgnore {
+            #expect(!SensitivePreview.looksSensitive(text: normal), "不应误判为密码/密钥：\(normal)")
+        }
+    }
 }
