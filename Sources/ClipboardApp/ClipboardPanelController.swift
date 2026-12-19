@@ -33,10 +33,17 @@ final class PanelViewModel: ObservableObject {
     }
 
     func toggleReveal(_ item: ClipboardItem) {
-        if revealedItemID == item.id {
-            revealedItemID = nil
+        if store.isPrivacyModeEnabled || SensitivePreview.looksSensitive(item) {
+            if revealedItemID == item.id {
+                revealedItemID = nil
+            } else {
+                revealedItemID = item.id
+            }
         } else {
-            revealedItemID = item.id
+            if revealedItemID == item.id {
+                revealedItemID = nil
+            }
+            store.toggleManuallyMasked(for: item)
         }
     }
 

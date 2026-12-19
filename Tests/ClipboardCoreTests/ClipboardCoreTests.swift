@@ -471,4 +471,78 @@ struct ClipboardCoreTests {
         #expect(reloaded.isMenuBarIconHidden == true)
         #expect(reloaded.isPrivacyModeEnabled == true)
     }
+
+    @Test("手动遮罩切换：完整内容支持隐藏中间字符与反向恢复，收藏同步且跨重启持久化")
+    func manualMaskToggleAndPersistence() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = ClipboardStore(storage: ClipboardStorage(baseDirectory: dir))
+        let plainSecret = "myPass2026!"
+        let link = "https://example.com/account/billing"
+        let png = makeSyntheticPNG(width: 24, height: 24, color: .systemTeal)
+
+        let textItem = store.ingest(.text(plainSecret))!
+        let linkItem = store.ingest(.link(link))!
+        let imageItem = store.ingest(.image(pngData: png, width: 24, height: 24))!
+        store.toggleFavorite(for: textItem)
+
+        // 默认完整展示
+        #expect(!SensitivePreview.looksSensitive(textItem))
+        #expect(!SensitivePreview.isMasked(textItem, privacyMode: false, isRevealed: false))
+        #expect(SensitivePreview.maskedPrimaryText(for: textItem, privacyMode: false, isRevealed: false) == plainSecret)
+
+        // 手动切换为隐藏中间字符（同步历史与收藏）
+        #expect(store.toggleManuallyMasked(for: textItem) == true)
+        let maskedTextItem = try #require(store.history.first { $0.id == textItem.id })
+        let maskedFavItem = try #require(store.favorites.first { $0.contentHash == textItem.contentHash })
+        #expect(maskedTextItem.isManuallyMasked == true)
+        #expect(maskedFavItem.isManuallyMasked == true)
+        #expect(SensitivePreview.isMasked(maskedTextItem, privacyMode: false, isRevealed: false))
+        let maskedText = SensitivePreview.maskedPrimaryText(for: maskedTextItem, privacyMode: false, isRevealed: false)
+        #expect(maskedText == "my••••••6!")
+        #expect(SensitivePreview.maskedSecondaryText(for: maskedTextItem, privacyMode: false, isRevealed: false) == "已手动隐藏中间字符 · 按 ⌘E 查看完整内容")
+        #expect(maskedTextItem.text == plainSecret)
+
+        // 链接与图片同样支持手动遮罩
+        #expect(store.toggleManuallyMasked(for: linkItem) == true)
+        let maskedLinkItem = try #require(store.history.first { $0.id == linkItem.id })
+        #expect(SensitivePreview.maskedPrimaryText(for: maskedLinkItem, privacyMode: false, isRevealed: false) == "https://example.com/••••••")
+
+        #expect(store.toggleManuallyMasked(for: imageItem) == true)
+        let maskedImageItem = try #require(store.history.first { $0.id == imageItem.id })
+        #expect(SensitivePreview.shouldMaskImage(privacyMode: false, isRevealed: false, isManuallyMasked: maskedImageItem.isManuallyMasked))
+        #expect(!SensitivePreview.shouldMaskImage(privacyMode: false, isRevealed: true, isManuallyMasked: maskedImageItem.isManuallyMasked))
+        #expect(SensitivePreview.maskedSecondaryText(for: maskedImageItem, privacyMode: false, isRevealed: false) == "已手动遮罩 · 按 ⌘E 查看完整内容")
+
+        // 跨重启持久化
+        let reloaded = ClipboardStore(storage: ClipboardStorage(baseDirectory: dir))
+        let reloadedText = try #require(reloaded.history.first { $0.id == textItem.id })
+        let reloadedFav = try #require(reloaded.favorites.first { $0.contentHash == textItem.contentHash })
+        #expect(reloadedText.isManuallyMasked == true)
+        #expect(reloadedFav.isManuallyMasked == true)
+
+        // 再次切换恢复完整展示
+        #expect(reloaded.toggleManuallyMasked(for: reloadedText) == false)
+        let unmaskedText = try #require(reloaded.history.first { $0.id == textItem.id })
+        let unmaskedFav = try #require(reloaded.favorites.first { $0.contentHash == textItem.contentHash })
+        #expect(unmaskedText.isManuallyMasked == false)
+        #expect(unmaskedFav.isManuallyMasked == false)
+        #expect(!SensitivePreview.isMasked(unmaskedText, privacyMode: false, isRevealed: false))
+        #expect(SensitivePreview.maskedPrimaryText(for: unmaskedText, privacyMode: false, isRevealed: false) == plainSecret)
+
+        // 旧版快照（不含 isManuallyMasked 字段）向后兼容解码
+        let legacyJSON = """
+        {
+          "id": "550e8400-e29b-41d4-a716-446655440000",
+          "kind": "text",
+          "text": "legacy item",
+          "contentHash": "abc123",
+          "createdAt": 0,
+          "updatedAt": 0
+        }
+        """
+        let decoded = try JSONDecoder().decode(ClipboardItem.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.isManuallyMasked == false)
+    }
 }

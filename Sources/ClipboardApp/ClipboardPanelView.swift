@@ -483,7 +483,17 @@ private struct ClipboardItemRow: View {
     }
 
     private var isMasked: Bool {
-        !isRevealed && (privacyMode || isSensitive)
+        SensitivePreview.isMasked(item, privacyMode: privacyMode, isRevealed: isRevealed)
+    }
+
+    private var maskToggleHelpText: String {
+        if isMasked {
+            return (privacyMode || isSensitive) ? "临时查看原文 (⌘E)" : "显示完整内容 (⌘E)"
+        }
+        if isRevealed {
+            return "重新遮罩 (⌘E)"
+        }
+        return item.kind == .image ? "遮罩预览 (⌘E)" : "隐藏中间字符 (⌘E)"
     }
 
     var body: some View {
@@ -513,6 +523,14 @@ private struct ClipboardItemRow: View {
                             .background(isSelected ? Color.white.opacity(0.22) : Color.orange.opacity(0.16))
                             .foregroundStyle(isSelected ? .white : .orange)
                             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    } else if item.isManuallyMasked {
+                        Text("已隐藏")
+                            .font(.system(size: 10, weight: .medium))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(isSelected ? Color.white.opacity(0.22) : Color.secondary.opacity(0.16))
+                            .foregroundStyle(isSelected ? .white : .secondary)
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                     }
 
                     if let secondary = SensitivePreview.maskedSecondaryText(for: item, privacyMode: privacyMode, isRevealed: isRevealed) {
@@ -530,16 +548,16 @@ private struct ClipboardItemRow: View {
                 }
             }
 
-            if isSelected || isHovered || isFavorited || isSensitive {
+            if isSelected || isHovered || isFavorited || isSensitive || item.isManuallyMasked {
                 HStack(spacing: 6) {
-                    if (privacyMode || isSensitive) && (isSelected || isHovered || isRevealed) {
+                    if isSelected || isHovered || isRevealed || item.isManuallyMasked {
                         Button(action: onToggleReveal) {
-                            Image(systemName: isRevealed ? "eye.slash" : "eye")
+                            Image(systemName: isMasked ? "eye" : "eye.slash")
                                 .font(.system(size: 12))
                                 .foregroundStyle(isSelected ? Color.white.opacity(0.85) : Color.secondary)
                         }
                         .buttonStyle(.plain)
-                        .help(isRevealed ? "重新遮罩 (⌘E)" : "临时查看原文 (⌘E)")
+                        .help(maskToggleHelpText)
                     }
 
                     Button(action: onToggleFavorite) {
@@ -597,7 +615,11 @@ private struct ClipboardItemRow: View {
     private var leadingVisual: some View {
         switch item.kind {
         case .image:
-            if SensitivePreview.shouldMaskImage(privacyMode: privacyMode, isRevealed: isRevealed) {
+            if SensitivePreview.shouldMaskImage(
+                privacyMode: privacyMode,
+                isRevealed: isRevealed,
+                isManuallyMasked: item.isManuallyMasked
+            ) {
                 iconBadge(systemName: "eye.slash", tint: .orange)
             } else if let thumbnail {
                 Image(nsImage: thumbnail)
