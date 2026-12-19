@@ -101,6 +101,7 @@ public final class ClipboardStore: ObservableObject {
             return existing
         }
 
+        let inheritedMask = favorites.first(where: { $0.contentHash == hash })?.isManuallyMasked ?? false
         let newItem: ClipboardItem
         switch payload {
         case .text(let text):
@@ -110,7 +111,8 @@ public final class ClipboardStore: ObservableObject {
                 contentHash: hash,
                 createdAt: now,
                 updatedAt: now,
-                sourceAppName: sourceAppName
+                sourceAppName: sourceAppName,
+                isManuallyMasked: inheritedMask
             )
         case .link(let urlString):
             newItem = ClipboardItem(
@@ -120,7 +122,8 @@ public final class ClipboardStore: ObservableObject {
                 contentHash: hash,
                 createdAt: now,
                 updatedAt: now,
-                sourceAppName: sourceAppName
+                sourceAppName: sourceAppName,
+                isManuallyMasked: inheritedMask
             )
         case .image(let pngData, let width, let height):
             do {
@@ -134,7 +137,8 @@ public final class ClipboardStore: ObservableObject {
                     contentHash: hash,
                     createdAt: now,
                     updatedAt: now,
-                    sourceAppName: sourceAppName
+                    sourceAppName: sourceAppName,
+                    isManuallyMasked: inheritedMask
                 )
             } catch {
                 ClipboardLog.store.error("image_save_failed")
@@ -198,7 +202,8 @@ public final class ClipboardStore: ObservableObject {
                 contentHash: item.contentHash,
                 createdAt: now,
                 updatedAt: now,
-                sourceAppName: item.sourceAppName
+                sourceAppName: item.sourceAppName,
+                isManuallyMasked: item.isManuallyMasked
             )
             favorites.insert(favoriteCopy, at: 0)
             persist()
@@ -220,6 +225,34 @@ public final class ClipboardStore: ObservableObject {
         favorites[index].title = trimmed.isEmpty ? nil : trimmed
         favorites[index].updatedAt = Date()
         persist()
+    }
+
+    public func setManuallyMasked(_ masked: Bool, for item: ClipboardItem) {
+        var changed = false
+        for index in history.indices where history[index].id == item.id || history[index].contentHash == item.contentHash {
+            if history[index].isManuallyMasked != masked {
+                history[index].isManuallyMasked = masked
+                changed = true
+            }
+        }
+        for index in favorites.indices where favorites[index].id == item.id || favorites[index].contentHash == item.contentHash {
+            if favorites[index].isManuallyMasked != masked {
+                favorites[index].isManuallyMasked = masked
+                changed = true
+            }
+        }
+        guard changed else { return }
+        persist()
+    }
+
+    @discardableResult
+    public func toggleManuallyMasked(for item: ClipboardItem) -> Bool {
+        let current = history.first(where: { $0.id == item.id || $0.contentHash == item.contentHash })?.isManuallyMasked
+            ?? favorites.first(where: { $0.id == item.id || $0.contentHash == item.contentHash })?.isManuallyMasked
+            ?? item.isManuallyMasked
+        let next = !current
+        setManuallyMasked(next, for: item)
+        return next
     }
 
     // MARK: - Settings Operations
