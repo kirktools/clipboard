@@ -78,6 +78,7 @@ public struct ClipboardItem: Codable, Identifiable, Equatable, Sendable {
     public let createdAt: Date
     public var updatedAt: Date
     public let sourceAppName: String?
+    public var isManuallyMasked: Bool
 
     public init(
         id: UUID = UUID(),
@@ -92,7 +93,8 @@ public struct ClipboardItem: Codable, Identifiable, Equatable, Sendable {
         contentHash: String,
         createdAt: Date = Date(),
         updatedAt: Date = Date(),
-        sourceAppName: String? = nil
+        sourceAppName: String? = nil,
+        isManuallyMasked: Bool = false
     ) {
         self.id = id
         self.kind = kind
@@ -107,6 +109,25 @@ public struct ClipboardItem: Codable, Identifiable, Equatable, Sendable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.sourceAppName = sourceAppName
+        self.isManuallyMasked = isManuallyMasked
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(UUID.self, forKey: .id)
+        self.kind = try container.decode(ClipboardKind.self, forKey: .kind)
+        self.title = try container.decodeIfPresent(String.self, forKey: .title)
+        self.text = try container.decodeIfPresent(String.self, forKey: .text)
+        self.urlString = try container.decodeIfPresent(String.self, forKey: .urlString)
+        self.imageFileName = try container.decodeIfPresent(String.self, forKey: .imageFileName)
+        self.imageWidth = try container.decodeIfPresent(Int.self, forKey: .imageWidth)
+        self.imageHeight = try container.decodeIfPresent(Int.self, forKey: .imageHeight)
+        self.imageByteCount = try container.decodeIfPresent(Int.self, forKey: .imageByteCount)
+        self.contentHash = try container.decode(String.self, forKey: .contentHash)
+        self.createdAt = try container.decode(Date.self, forKey: .createdAt)
+        self.updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        self.sourceAppName = try container.decodeIfPresent(String.self, forKey: .sourceAppName)
+        self.isManuallyMasked = try container.decodeIfPresent(Bool.self, forKey: .isManuallyMasked) ?? false
     }
 
     /// 供列表主标题展示的单行摘要。
