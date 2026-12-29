@@ -679,4 +679,57 @@ struct ClipboardCoreTests {
         let decoded = try JSONDecoder().decode(ClipboardItem.self, from: Data(legacyJSON.utf8))
         #expect(decoded.isManuallyMasked == false)
     }
+
+    @Test("按类型分类筛选与各分类计数（含关键词组合与收藏页）")
+    func filterByKindAndCounts() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = ClipboardStore(storage: ClipboardStorage(baseDirectory: dir))
+        let png1 = makeSyntheticPNG(width: 40, height: 30, color: .systemBlue)
+        let png2 = makeSyntheticPNG(width: 80, height: 60, color: .systemOrange)
+
+        let text1 = try #require(store.ingest(.text("swift build --release")))
+        _ = try #require(store.ingest(.text("普通笔记内容")))
+        let link1 = try #require(store.ingest(.link("https://swift.org/documentation")))
+        let img1 = try #require(store.ingest(.image(pngData: png1, width: 40, height: 30)))
+        let img2 = try #require(store.ingest(.image(pngData: png2, width: 80, height: 60)))
+
+        store.toggleFavorite(for: text1)
+        store.toggleFavorite(for: img1)
+        if let favImgID = store.favorites.first(where: { $0.contentHash == img1.contentHash })?.id {
+            store.renameFavorite(id: favImgID, title: "swift 架构图")
+        }
+
+        // 最近历史各分类计数与筛选
+        let historyCounts = store.kindCounts(for: .history)
+        #expect(historyCounts[.all] == 5)
+        #expect(historyCounts[.text] == 2)
+        #expect(historyCounts[.link] == 1)
+        #expect(historyCounts[.image] == 2)
+
+        #expect(store.items(for: .history, matching: "", kindFilter: .all).count == 5)
+        #expect(store.items(for: .history, matching: "", kindFilter: .text).allSatisfy { $0.kind == .text })
+        #expect(store.items(for: .history, matching: "", kindFilter: .text).count == 2)
+        #expect(store.items(for: .history, matching: "", kindFilter: .link).map(\.id) == [link1.id])
+        #expect(store.items(for: .history, matching: "", kindFilter: .image).map(\.id) == [img2.id, img1.id])
+
+        // 关键词 + 分类组合筛选
+        let swiftCounts = store.kindCounts(for: .history, matching: "swift")
+        #expect(swiftCounts[.all] == 2)
+        #expect(swiftCounts[.text] == 1)
+        #expect(swiftCounts[.link] == 1)
+        #expect(swiftCounts[.image] == 0)
+        #expect(store.items(for: .history, matching: "swift", kindFilter: .text).map(\.id) == [text1.id])
+        #expect(store.items(for: .history, matching: "swift", kindFilter: .link).map(\.id) == [link1.id])
+        #expect(store.items(for: .history, matching: "swift", kindFilter: .image).isEmpty)
+
+        // 收藏页分类筛选与自定义标题搜索
+        let favCounts = store.kindCounts(for: .favorites, matching: "swift")
+        #expect(favCounts[.all] == 2)
+        #expect(favCounts[.text] == 1)
+        #expect(favCounts[.image] == 1)
+        #expect(store.items(for: .favorites, matching: "swift", kindFilter: .image).count == 1)
+        #expect(store.items(for: .favorites, matching: "", kindFilter: .link).isEmpty)
+    }
 }

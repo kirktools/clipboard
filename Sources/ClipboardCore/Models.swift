@@ -15,6 +15,34 @@ public enum ClipboardKind: String, Codable, Sendable, CaseIterable {
     }
 }
 
+public enum ClipboardKindFilter: String, CaseIterable, Equatable, Hashable, Sendable {
+    case all
+    case text
+    case link
+    case image
+
+    public init(kind: ClipboardKind) {
+        switch kind {
+        case .text: self = .text
+        case .link: self = .link
+        case .image: self = .image
+        }
+    }
+
+    public var title: String {
+        kind?.label ?? "全部"
+    }
+
+    public var kind: ClipboardKind? {
+        switch self {
+        case .all: nil
+        case .text: .text
+        case .link: .link
+        case .image: .image
+        }
+    }
+}
+
 public enum ClipboardTab: String, CaseIterable, Sendable {
     case history
     case favorites

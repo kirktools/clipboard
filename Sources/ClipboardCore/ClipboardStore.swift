@@ -316,11 +316,36 @@ public final class ClipboardStore: ObservableObject {
 
     // MARK: - Search & Copy Back
 
-    public func items(for tab: ClipboardTab, matching query: String) -> [ClipboardItem] {
+    public func items(
+        for tab: ClipboardTab,
+        matching query: String,
+        kindFilter: ClipboardKindFilter = .all
+    ) -> [ClipboardItem] {
         let source = tab == .history ? history : favorites
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return source }
-        return source.filter { $0.matches(query: trimmed) }
+        let requiredKind = kindFilter.kind
+        if requiredKind == nil && trimmed.isEmpty {
+            return source
+        }
+        return source.filter { item in
+            if let requiredKind, item.kind != requiredKind {
+                return false
+            }
+            return trimmed.isEmpty || item.matches(query: trimmed)
+        }
+    }
+
+    public func kindCounts(
+        for tab: ClipboardTab,
+        matching query: String = ""
+    ) -> [ClipboardKindFilter: Int] {
+        let matched = items(for: tab, matching: query, kindFilter: .all)
+        var counts = Dictionary(uniqueKeysWithValues: ClipboardKindFilter.allCases.map { ($0, 0) })
+        counts[.all] = matched.count
+        for item in matched {
+            counts[ClipboardKindFilter(kind: item.kind), default: 0] += 1
+        }
+        return counts
     }
 
     @discardableResult

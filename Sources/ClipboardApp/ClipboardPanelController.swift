@@ -17,9 +17,31 @@ final class PanelViewModel: ObservableObject {
         let animated: Bool
     }
 
+    enum ImagePreviewZoom: Equatable {
+        case fit
+        case scale(CGFloat)
+
+        static let stops: [CGFloat] = [0.1, 0.2, 0.25, 0.33, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0]
+        static let minScale: CGFloat = 0.1
+        static let maxScale: CGFloat = 4.0
+
+        var label: String {
+            switch self {
+            case .fit:
+                return "适应窗口"
+            case .scale(let value):
+                return "\(Int((value * 100).rounded()))%"
+            }
+        }
+    }
+
     @Published var activeTab: ClipboardTab = .history
+    @Published var kindFilter: ClipboardKindFilter = .all
     @Published var searchQuery: String = ""
     @Published var selectedItemID: UUID?
+    @Published var previewingItemID: UUID?
+    @Published var previewZoom: ImagePreviewZoom = .fit
+    var previewFitScale: CGFloat = 1.0
     @Published var renamingItem: ClipboardItem?
     @Published var renameDraft: String = ""
     @Published var focusSearchTrigger: Int = 0
@@ -84,7 +106,11 @@ final class PanelViewModel: ObservableObject {
     }
 
     var filteredItems: [ClipboardItem] {
-        store.items(for: activeTab, matching: searchQuery)
+        store.items(for: activeTab, matching: searchQuery, kindFilter: kindFilter)
+    }
+
+    var kindCounts: [ClipboardKindFilter: Int] {
+        store.kindCounts(for: activeTab, matching: searchQuery)
     }
 
     var selectedItem: ClipboardItem? {
@@ -93,6 +119,122 @@ final class PanelViewModel: ObservableObject {
             return match
         }
         return items.first
+    }
+
+    var previewableImageItems: [ClipboardItem] {
+        filteredItems.filter { $0.kind == .image }
+    }
+
+    var previewingItem: ClipboardItem? {
+        guard let id = previewingItemID else { return nil }
+        return previewableImageItems.first { $0.id == id }
+    }
+
+    var previewingImageIndex: Int? {
+        guard let id = previewingItemID else { return nil }
+        return previewableImageItems.firstIndex { $0.id == id }
+    }
+
+    func clearImagePreview(restoreFocus: Bool = false) {
+        let wasPreviewing = previewingItemID != nil
+        previewingItemID = nil
+        previewZoom = .fit
+        previewFitScale = 1.0
+        if restoreFocus && wasPreviewing {
+            focusSearchTrigger &+= 1
+        }
+    }
+
+    func selectKindFilter(_ filter: ClipboardKindFilter) {
+        guard kindFilter != filter else { return }
+        kindFilter = filter
+        renamingItem = nil
+        renameDraft = ""
+        clearImagePreview()
+        revealedItemID = nil
+        setSelectedItemID(filteredItems.first?.id, scrollTarget: .top, animated: false)
+    }
+
+    func openImagePreview(_ item: ClipboardItem) {
+        guard item.kind == .image else { return }
+        renamingItem = nil
+        renameDraft = ""
+        selectItem(item.id)
+        previewZoom = .fit
+        previewFitScale = 1.0
+        previewingItemID = item.id
+    }
+
+    func closeImagePreview() {
+        clearImagePreview(restoreFocus: true)
+    }
+
+    @discardableResult
+    func toggleImagePreviewForSelected() -> Bool {
+        if previewingItem != nil {
+            closeImagePreview()
+            return true
+        }
+        guard let item = selectedItem, item.kind == .image else { return false }
+        openImagePreview(item)
+        return true
+    }
+
+    func stepImagePreview(delta: Int) {
+        let images = previewableImageItems
+        guard !images.isEmpty,
+              let currentIndex = previewingImageIndex else { return }
+        let nextIndex = min(max(currentIndex + delta, 0), images.count - 1)
+        guard nextIndex != currentIndex else { return }
+        let nextItem = images[nextIndex]
+        previewZoom = .fit
+        previewFitScale = 1.0
+        previewingItemID = nextItem.id
+        setSelectedItemID(nextItem.id, scrollTarget: .item(nextItem.id), animated: false)
+    }
+
+    private var effectivePreviewScale: CGFloat {
+        switch previewZoom {
+        case .fit:
+            return previewFitScale
+        case .scale(let current):
+            return current
+        }
+    }
+
+    func zoomInPreview() {
+        let current = effectivePreviewScale
+        if let next = ImagePreviewZoom.stops.first(where: { $0 > current + 0.01 }) {
+            previewZoom = .scale(next)
+        } else {
+            previewZoom = .scale(ImagePreviewZoom.maxScale)
+        }
+    }
+
+    func zoomOutPreview() {
+        let current = effectivePreviewScale
+        if let prev = ImagePreviewZoom.stops.last(where: { $0 < current - 0.01 }) {
+            previewZoom = .scale(prev)
+        } else {
+            previewZoom = .scale(ImagePreviewZoom.minScale)
+        }
+    }
+
+    func resetPreviewZoom() {
+        previewZoom = .fit
+    }
+
+    func toggleActualSizePreview() {
+        switch previewZoom {
+        case .fit:
+            previewZoom = .scale(1.0)
+        case .scale:
+            previewZoom = .fit
+        }
+    }
+
+    func setActualSizePreview() {
+        previewZoom = .scale(1.0)
     }
 
     private func setSelectedItemID(
@@ -120,7 +262,9 @@ final class PanelViewModel: ObservableObject {
 
     func resetForShow(tab: ClipboardTab) {
         activeTab = tab
+        kindFilter = .all
         searchQuery = ""
+        clearImagePreview()
         renamingItem = nil
         renameDraft = ""
         feedbackMessage = nil
@@ -133,12 +277,17 @@ final class PanelViewModel: ObservableObject {
     func switchTab(_ tab: ClipboardTab) {
         guard activeTab != tab else { return }
         activeTab = tab
+        clearImagePreview()
         renamingItem = nil
+        renameDraft = ""
         revealedItemID = nil
         setSelectedItemID(filteredItems.first?.id, scrollTarget: .top, animated: false)
     }
 
     func syncSelection() {
+        if previewingItemID != nil && previewingItem == nil {
+            clearImagePreview(restoreFocus: true)
+        }
         let items = filteredItems
         if let current = selectedItemID, items.contains(where: { $0.id == current }) {
             return
@@ -329,6 +478,7 @@ final class ClipboardPanelController {
         removeKeyMonitor()
         removeOutsideClickMonitor()
         viewModel.cancelRename()
+        viewModel.clearImagePreview()
         viewModel.revealedItemID = nil
         panel?.orderOut(nil)
         if deactivateApp {
@@ -633,6 +783,11 @@ final class ClipboardPanelController {
             return nil
         }
 
+        // 图片大图预览打开时的专用快捷键
+        if let previewItem = viewModel.previewingItem {
+            return handleImagePreviewKeyDown(event, flags: flags, item: previewItem)
+        }
+
         // Cmd 快捷键（不拦截标准文本编辑快捷键 ⌘A / ⌘C / ⌘V / ⌘X / ⌘Z）
         if flags == .command {
             switch event.charactersIgnoringModifiers?.lowercased() {
@@ -651,6 +806,10 @@ final class ClipboardPanelController {
             case "p":
                 viewModel.togglePinned()
                 return nil
+            case "y":
+                if viewModel.toggleImagePreviewForSelected() {
+                    return nil
+                }
             case ",":
                 onOpenSettings()
                 return nil
@@ -668,6 +827,10 @@ final class ClipboardPanelController {
         let navigationModifiers = flags.subtracting([.numericPad, .function])
         if navigationModifiers.isEmpty {
             switch event.keyCode {
+            case 49: // Space: 搜索框为空且当前选中图片时快速预览大图
+                if viewModel.searchQuery.isEmpty, viewModel.toggleImagePreviewForSelected() {
+                    return nil
+                }
             case 125: // Down Arrow
                 viewModel.moveSelection(delta: 1)
                 return nil
@@ -684,6 +847,95 @@ final class ClipboardPanelController {
                 return nil
             default:
                 break
+            }
+        }
+
+        return event
+    }
+
+    private func handlePreviewZoomKey(_ chars: String?) -> Bool {
+        switch chars {
+        case "=", "+":
+            viewModel.zoomInPreview()
+            return true
+        case "-":
+            viewModel.zoomOutPreview()
+            return true
+        case "0":
+            viewModel.resetPreviewZoom()
+            return true
+        case "1":
+            viewModel.setActualSizePreview()
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func handleImagePreviewKeyDown(
+        _ event: NSEvent,
+        flags: NSEvent.ModifierFlags,
+        item: ClipboardItem
+    ) -> NSEvent? {
+        let chars = event.charactersIgnoringModifiers?.lowercased()
+        let baseFlags = flags.subtracting([.numericPad, .function])
+
+        if baseFlags == [.command, .shift], chars == "+" || chars == "=" {
+            viewModel.zoomInPreview()
+            return nil
+        }
+
+        if baseFlags == .command {
+            if handlePreviewZoomKey(chars) {
+                return nil
+            }
+            switch chars {
+            case "y":
+                viewModel.closeImagePreview()
+                return nil
+            case "d":
+                viewModel.toggleFavorite(item)
+                return nil
+            case "e":
+                viewModel.toggleReveal(item)
+                return nil
+            case "p":
+                viewModel.togglePinned()
+                return nil
+            case ",":
+                onOpenSettings()
+                return nil
+            default:
+                break
+            }
+            if event.keyCode == 51 { // Cmd + Delete
+                viewModel.delete(item)
+                return nil
+            }
+            return event
+        }
+
+        if (baseFlags.isEmpty || baseFlags == .shift), handlePreviewZoomKey(chars) {
+            return nil
+        }
+
+        if baseFlags.isEmpty {
+            switch event.keyCode {
+            case 53, 49: // Esc / Space
+                viewModel.closeImagePreview()
+                return nil
+            case 123, 126: // Left / Up
+                viewModel.stepImagePreview(delta: -1)
+                return nil
+            case 124, 125: // Right / Down
+                viewModel.stepImagePreview(delta: 1)
+                return nil
+            case 36, 76: // Return / Keypad Enter
+                copyAndClose(item)
+                return nil
+            default:
+                // 预览层打开时吞掉普通按键，避免误输入到后方隐藏的搜索框。
+                return nil
             }
         }
 
